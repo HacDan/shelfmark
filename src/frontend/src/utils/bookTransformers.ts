@@ -69,6 +69,7 @@ interface SourceBackedBookData {
   info?: Record<string, string | string[]>;
   description?: unknown;
   source_url?: unknown;
+  library?: LibraryOwnership;
 }
 
 /**
@@ -203,6 +204,7 @@ const transformSourceBackedDataToBook = (data: SourceBackedBookData): Book => {
     provider_display_name: displayName,
     provider_id: data.id,
     source_url: toOptionalText(data.source_url),
+    library: data.library,
   };
 };
 
@@ -223,6 +225,7 @@ export function transformReleaseToDirectBook(release: Release): Book {
     info: parseBookInfo(extra.info),
     description: extra.description,
     source_url: release.info_url || release.download_url,
+    library: release.library,
   });
 }
 

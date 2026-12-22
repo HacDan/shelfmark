@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
 import { useSearchMode } from '../../contexts/SearchModeContext';
-import type { Book, ButtonStateInfo, DisplayField } from '../../types';
+import type { Book, ButtonStateInfo, DisplayField, LibraryFormat } from '../../types';
 import { getDownloadsCount } from '../../types';
 import { bookSupportsTargets } from '../../utils/bookTargetLoader';
 import { getFormatColor, getLanguageColor } from '../../utils/colorMaps';
@@ -10,6 +10,8 @@ import { NO_PENDING_REQUESTS } from '../../utils/requestedBooks';
 import { BookActionButton } from '../BookActionButton';
 import { BookTargetDropdown } from '../BookTargetDropdown';
 import { DisplayFieldIcon, DisplayFieldBadge, LibraryBadges, RequestedBadges } from '../shared';
+
+const NO_CHECKED_FORMATS: readonly LibraryFormat[] = [];
 
 interface ListViewProps {
   books: Book[];
@@ -21,6 +23,7 @@ interface ListViewProps {
   showSeriesPosition?: boolean;
   onShowToast?: (message: string, type: 'success' | 'error' | 'info') => void;
   pendingRequests?: PendingRequestKeys;
+  checkedFormats?: readonly LibraryFormat[];
 }
 
 const getKeyedDisplayFields = (fields: DisplayField[]) => {
@@ -93,6 +96,7 @@ export const ListView = ({
   showSeriesPosition = false,
   onShowToast,
   pendingRequests = NO_PENDING_REQUESTS,
+  checkedFormats = NO_CHECKED_FORMATS,
 }: ListViewProps) => {
   const { searchMode } = useSearchMode();
   const [detailsLoadingId, setDetailsLoadingId] = useState<string | null>(null);
@@ -208,7 +212,7 @@ export const ListView = ({
                     {book.year && <span className="sm:hidden"> • {book.year}</span>}
                   </p>
                   <div className="mt-0.5 flex flex-wrap gap-1 empty:hidden">
-                    <LibraryBadges library={book.library} />
+                    <LibraryBadges library={book.library} checkedFormats={checkedFormats} />
                     <RequestedBadges book={book} pendingRequests={pendingRequests} />
                   </div>
                 </div>

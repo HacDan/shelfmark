@@ -285,9 +285,23 @@ export type RequestSubmissionResult = RequestRecord | QueuedDownloadResult;
 /** How the library holds a book, per format: owned outright, or inside a collection. */
 type LibraryHolding = 'owned' | 'collection';
 
+export type LibraryFormat = 'ebook' | 'audiobook';
+
 export interface LibraryOwnership {
   ebook?: LibraryHolding | null;
   audiobook?: LibraryHolding | null;
+}
+
+export type LibraryProviderState = 'ready' | 'stale' | 'unavailable';
+
+export interface LibraryProviderStatus {
+  name: string;
+  display_name: string;
+  content_types: LibraryFormat[];
+  state: LibraryProviderState;
+  item_count: number | null;
+  age_seconds: number | null;
+  message?: string | null;
 }
 
 type BooksOutputMode = 'folder' | 'booklore' | 'email';
@@ -483,6 +497,7 @@ export interface Release {
   seeders?: number; // For torrents
   peers?: string; // For torrents: "seeders/leechers" display string
   content_type?: string; // "ebook", "audiobook", or "book"
+  library?: LibraryOwnership; // Library ownership matched for this release row
   extra?: Record<string, unknown>; // Source-specific metadata
 }
 
@@ -530,11 +545,13 @@ export interface ReleasesResponse {
     cover_url?: string;
     publish_year?: number;
     language?: string;
+    library?: LibraryOwnership;
   };
   sources_searched: string[];
   errors?: string[];
   column_config?: ReleaseColumnConfig | null; // Plugin-driven column configuration
   search_info?: Record<string, SourceSearchInfo>; // Per-source search metadata
+  library_status?: LibraryProviderStatus[];
 }
 
 // Search status update from WebSocket (for ReleaseModal loading state)

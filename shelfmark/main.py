@@ -631,11 +631,19 @@ def _attach_library_ownership(book: Any, book_dict: dict[str, Any]) -> None:
         book_dict["library"] = owned
 
 
+def _library_status() -> list[dict[str, Any]]:
+    """Per-library state for the search results status line."""
+    from shelfmark.core import library_index
+
+    return library_index.status()
+
+
 register_metadata_routes(
     app,
     login_required=login_required,
     resolve_auth_mode=_resolve_auth_mode_for_routes,
     attach_library_ownership=_attach_library_ownership,
+    library_status=_library_status,
 )
 
 
@@ -647,6 +655,7 @@ register_release_routes(
     load_policy_settings=_load_policy_settings_for_routes,
     resolve_status_scope=_resolve_status_scope,
     attach_library_ownership=_attach_library_ownership,
+    library_status=_library_status,
     emit_request_updates=_emit_request_updates,
 )
 

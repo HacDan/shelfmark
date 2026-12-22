@@ -237,6 +237,181 @@ def test_releases_accepts_direct_source_query_mode(main_module, client):
     mock_get_source.assert_called_once_with("direct_download")
 
 
+def test_releases_direct_query_attaches_release_ownership_and_library_status(main_module, client):
+    class _LibraryQueryDirectSource:
+        last_search_type = "manual"
+
+        def search(self, book, plan, expand_search=False, content_type="ebook"):
+            return [
+                Release(
+                    source="direct_download",
+                    source_id="md5-rel-owned",
+                    title="Pride and Prejudice",
+                    format="epub",
+                    size="1 MB",
+                    extra={"author": "Jane Austen"},
+                ),
+                Release(
+                    source="direct_download",
+                    source_id="md5-rel-missing",
+                    title="Emma",
+                    format="epub",
+                    size="1 MB",
+                    extra={"author": "Jane Austen"},
+                ),
+                Release(
+                    source="direct_download",
+                    source_id="md5-rel-unknown",
+                    title="Anonymous Work",
+                    format="epub",
+                    size="1 MB",
+                ),
+            ]
+
+        def get_column_config(self):
+            return ReleaseColumnConfig(
+                columns=[
+                    ColumnSchema(
+                        key="format",
+                        label="Format",
+                        render_type=ColumnRenderType.BADGE,
+                        align=ColumnAlign.CENTER,
+                        width="80px",
+                    ),
+                ],
+                grid_template="minmax(0,2fr) 80px",
+            )
+
+    status = [
+        {
+            "name": "calibre",
+            "display_name": "Calibre",
+            "content_types": ["ebook"],
+            "state": "ready",
+            "item_count": 12,
+            "age_seconds": 2.0,
+            "message": None,
+        }
+    ]
+    seen: list[tuple[str, str, tuple[str, ...]]] = []
+
+    def fake_ownership(book):
+        seen.append((book.provider, book.title, tuple(book.authors or [])))
+        if book.provider == "manual":
+            return {"ebook": "owned"}
+        if book.title == "Pride and Prejudice":
+            return {"ebook": "owned"}
+        if book.title == "Emma":
+            return {"ebook": None}
+        raise AssertionError(f"unexpected ownership check for {book.title!r}")
+
+    with (
+        patch.object(main_module, "get_auth_mode", return_value="none"),
+        patch("shelfmark.release_sources.get_source", return_value=_LibraryQueryDirectSource()),
+        patch("shelfmark.core.library_index.ownership", side_effect=fake_ownership),
+        patch("shelfmark.core.library_index.status", return_value=status),
+    ):
+        resp = client.get(
+            "/api/releases",
+            query_string={
+                "source": "direct_download",
+                "query": "Pride and Prejudice",
+                "author": "Jane Austen",
+                "format": "epub",
+            },
+        )
+
+    assert resp.status_code == 200
+    body = resp.get_json()
+    assert body["library_status"] == status
+    assert body["book"]["library"] == {"ebook": "owned"}
+
+    releases = body["releases"]
+    assert releases[0]["library"] == {"ebook": "owned"}
+    assert releases[1]["library"] == {"ebook": None}
+    assert "library" not in releases[2]
+    assert sorted((provider, title) for provider, title, _ in seen) == [
+        ("direct_download", "Emma"),
+        ("direct_download", "Pride and Prejudice"),
+        ("manual", "Pride and Prejudice"),
+    ]
+    assert all(
+        provider != "direct_download" or authors == ("Jane Austen",)
+        for provider, _, authors in seen
+    )
+
+
+def test_releases_direct_query_keeps_noisy_titles_unlabelled_for_missing(main_module, client):
+    class _NoisyDirectSource:
+        last_search_type = "manual"
+
+        def search(self, book, plan, expand_search=False, content_type="ebook"):
+            titles = [
+                "Pride and Prejudice (Illustrated)",
+                "Emma (Illustrated Edition)",
+                "Persuasion: A Novel",
+                "Northanger Abbey",
+            ]
+            return [
+                Release(
+                    source="direct_download",
+                    source_id=f"md5-rel-{index}",
+                    title=title,
+                    format="epub",
+                    size="1 MB",
+                    extra={"author": "Jane Austen"},
+                )
+                for index, title in enumerate(titles)
+            ]
+
+        def get_column_config(self):
+            return ReleaseColumnConfig(
+                columns=[
+                    ColumnSchema(
+                        key="format",
+                        label="Format",
+                        render_type=ColumnRenderType.BADGE,
+                        align=ColumnAlign.CENTER,
+                        width="80px",
+                    ),
+                ],
+                grid_template="minmax(0,2fr) 80px",
+            )
+
+    def fake_ownership(book):
+        if book.provider == "manual":
+            return {"ebook": None}
+        assert book.authors == ["Jane Austen"]
+        if book.title == "Pride and Prejudice":
+            return {"ebook": "owned"}
+        return {"ebook": None}
+
+    with (
+        patch.object(main_module, "get_auth_mode", return_value="none"),
+        patch("shelfmark.release_sources.get_source", return_value=_NoisyDirectSource()),
+        patch("shelfmark.core.library_index.ownership", side_effect=fake_ownership),
+    ):
+        resp = client.get(
+            "/api/releases",
+            query_string={
+                "source": "direct_download",
+                "query": "Pride and Prejudice",
+                "author": "Jane Austen",
+                "format": "epub",
+            },
+        )
+
+    assert resp.status_code == 200
+    releases = resp.get_json()["releases"]
+    # A parenthetical note can be stripped to find an owned copy, but never to claim a miss.
+    assert releases[0]["library"] == {"ebook": "owned"}
+    assert "library" not in releases[1]
+    # Subtitle punctuation stays unlabelled unless an owned match is found.
+    assert "library" not in releases[2]
+    # A clear title still gets the verified miss.
+    assert releases[3]["library"] == {"ebook": None}
+
+
 def test_release_source_record_endpoint_returns_generic_browse_record(main_module, client):
     fake_direct_source = _FakeDirectSource()
 

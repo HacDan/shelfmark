@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 
-import { isCollectionHolding, ownedFormats } from '../components/shared/LibraryBadges';
+import {
+  isCollectionHolding,
+  missingFormats,
+  ownedFormats,
+} from '../components/shared/LibraryBadges';
 
 describe('LibraryBadges.ownedFormats', () => {
   it('returns nothing when the library check is off or nothing is owned', () => {
@@ -14,6 +18,16 @@ describe('LibraryBadges.ownedFormats', () => {
     expect(ownedFormats({ audiobook: 'owned', ebook: 'owned' })).toEqual(['ebook', 'audiobook']);
     expect(ownedFormats({ audiobook: 'owned' })).toEqual(['audiobook']);
     expect(ownedFormats({ ebook: 'owned', audiobook: undefined })).toEqual(['ebook']);
+  });
+});
+
+describe('LibraryBadges.missingFormats', () => {
+  it('shows a verified miss only for formats with a healthy check', () => {
+    expect(missingFormats({ ebook: null }, ['ebook'])).toEqual(['ebook']);
+    expect(missingFormats({ ebook: null }, [])).toEqual([]);
+    expect(missingFormats({ ebook: 'owned', audiobook: null }, ['ebook', 'audiobook'])).toEqual([
+      'audiobook',
+    ]);
   });
 });
 

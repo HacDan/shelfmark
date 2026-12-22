@@ -3,13 +3,20 @@ import { useState } from 'react';
 import { useSearchMode } from '../contexts/SearchModeContext';
 import { SORT_OPTIONS } from '../data/filterOptions';
 import { useMediaQuery } from '../hooks/useMediaQuery';
-import type { Book, ButtonStateInfo, SortOption } from '../types';
+import type { Book, ButtonStateInfo, LibraryProviderStatus, SortOption } from '../types';
+import {
+  countLibraryFilters,
+  matchesLibraryFilter,
+  readyLibraryFormats,
+} from '../utils/libraryStatus';
+import type { LibraryFilter } from '../utils/libraryStatus';
 import type { PendingRequestKeys } from '../utils/requestedBooks';
 import { NO_PENDING_REQUESTS } from '../utils/requestedBooks';
 import { Dropdown } from './Dropdown';
 import { CardView } from './resultsViews/CardView';
 import { CompactView } from './resultsViews/CompactView';
 import { ListView } from './resultsViews/ListView';
+import { LibraryStatusLine } from './shared';
 
 // Grid layout classes by view mode
 const GRID_CLASSES = {
@@ -17,6 +24,14 @@ const GRID_CLASSES = {
   card: 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 items-stretch',
   compact: 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-2 xl:grid-cols-3 items-start',
 } as const;
+
+const LIBRARY_FILTER_OPTIONS: ReadonlyArray<{ value: LibraryFilter; label: string }> = [
+  { value: 'all', label: 'All' },
+  { value: 'owned', label: 'In library' },
+  { value: 'missing', label: 'Not in library' },
+];
+
+const NO_LIBRARY_STATUS: readonly LibraryProviderStatus[] = [];
 
 interface ResultsSectionProps {
   books: Book[];
@@ -41,6 +56,8 @@ interface ResultsSectionProps {
   resultsSourceUrl?: string;
   /** Results with a request still awaiting a decision, from the sidebar's records. */
   pendingRequests?: PendingRequestKeys;
+  /** Per-library check state from the search response. */
+  libraryStatus?: readonly LibraryProviderStatus[];
 }
 
 export const ResultsSection = ({
@@ -63,6 +80,7 @@ export const ResultsSection = ({
   onShowToast,
   resultsSourceUrl,
   pendingRequests = NO_PENDING_REQUESTS,
+  libraryStatus = NO_LIBRARY_STATUS,
 }: ResultsSectionProps) => {
   const { searchMode } = useSearchMode();
   const activeViewClasses =
@@ -81,6 +99,7 @@ export const ResultsSection = ({
       return 'compact';
     }
   });
+  const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>('all');
   const isDesktop = useMediaQuery('(min-width: 640px)');
 
   const updateViewMode = (nextViewMode: 'card' | 'compact' | 'list') => {
@@ -93,6 +112,19 @@ export const ResultsSection = ({
   };
 
   if (!visible) return null;
+
+  const readyFormats = readyLibraryFormats(libraryStatus);
+  const libraryCounts = countLibraryFilters(books, readyFormats);
+  const canFilterByLibrary =
+    readyFormats.length > 0 && (libraryCounts.owned > 0 || libraryCounts.missing > 0);
+  const activeLibraryFilter: LibraryFilter = canFilterByLibrary ? libraryFilter : 'all';
+  const visibleBooks =
+    activeLibraryFilter === 'all'
+      ? books
+      : books.filter((book) =>
+          matchesLibraryFilter(book.library, activeLibraryFilter, readyFormats),
+        );
+  const showLibraryBar = libraryStatus.length > 0 || canFilterByLibrary;
 
   return (
     <section id="results-section" className="mb-4 w-full sm:mb-8">
@@ -234,9 +266,40 @@ export const ResultsSection = ({
           </button>
         </div>
       </div>
+      {showLibraryBar && (
+        <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <LibraryStatusLine status={libraryStatus} />
+          {canFilterByLibrary && (
+            <div
+              role="group"
+              aria-label="Filter loaded results by library"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {LIBRARY_FILTER_OPTIONS.map(({ value, label }) => {
+                const isActive = activeLibraryFilter === value;
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => setLibraryFilter(value)}
+                    aria-pressed={isActive}
+                    className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                      isActive
+                        ? `border-transparent ${activeViewClasses}`
+                        : 'hover-action border-(--border-muted) text-gray-600 dark:text-gray-300'
+                    }`}
+                  >
+                    {label} ({libraryCounts[value]})
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
       {viewMode === 'list' ? (
         <ListView
-          books={books}
+          books={visibleBooks}
           onDetails={onDetails}
           onDownload={onDownload}
           onGetReleases={onGetReleases}
@@ -245,13 +308,14 @@ export const ResultsSection = ({
           showSeriesPosition={sortValue === 'series_order'}
           onShowToast={onShowToast}
           pendingRequests={pendingRequests}
+          checkedFormats={readyFormats}
         />
       ) : (
         <div
           id="results-grid"
           className={`grid gap-8 ${!isDesktop ? GRID_CLASSES.mobile : GRID_CLASSES[viewMode]}`}
         >
-          {books.map((book, index) => {
+          {visibleBooks.map((book, index) => {
             const shouldUseCardLayout = isDesktop && viewMode === 'card';
             const animationDelay = index * 50;
             // Use appropriate button state function based on search mode
@@ -272,6 +336,7 @@ export const ResultsSection = ({
                 showSeriesPosition={sortValue === 'series_order'}
                 onShowToast={onShowToast}
                 pendingRequests={pendingRequests}
+                checkedFormats={readyFormats}
               />
             ) : (
               <CompactView
@@ -286,12 +351,25 @@ export const ResultsSection = ({
                 showSeriesPosition={sortValue === 'series_order'}
                 onShowToast={onShowToast}
                 pendingRequests={pendingRequests}
+                checkedFormats={readyFormats}
               />
             );
           })}
         </div>
       )}
       {books.length === 0 && <div className="mt-4 text-sm opacity-80">No results found.</div>}
+      {books.length > 0 && visibleBooks.length === 0 && (
+        <div className="mt-4 flex flex-wrap items-center gap-2 text-sm opacity-80">
+          <span>No loaded results match this library filter.</span>
+          <button
+            type="button"
+            onClick={() => setLibraryFilter('all')}
+            className="font-medium underline underline-offset-2 hover:opacity-70"
+          >
+            Show all
+          </button>
+        </div>
+      )}
 
       {/* Load More button (universal mode pagination) */}
       {searchMode === 'universal' && hasMore && onLoadMore && (

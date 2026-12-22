@@ -50,6 +50,21 @@ describe('bookTransformers.transformReleaseToDirectBook', () => {
     expect(book.info).toEqual({ Downloads: ['42'] });
     expect(isMetadataBook(book)).toBe(false);
   });
+
+  it('carries library ownership from the release and leaves it unset when absent', () => {
+    const release: Release = {
+      source: 'direct_download',
+      source_id: 'md5-lib',
+      title: 'Owned Title',
+      format: 'epub',
+      extra: { author: 'Jane Austen' },
+    };
+
+    expect(
+      transformReleaseToDirectBook({ ...release, library: { ebook: 'owned' } }).library,
+    ).toEqual({ ebook: 'owned' });
+    expect(transformReleaseToDirectBook(release).library).toBeUndefined();
+  });
 });
 
 describe('bookTransformers.transformSourceRecordToBook', () => {

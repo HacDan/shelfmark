@@ -396,6 +396,121 @@ def _serialize_release(release: Release) -> dict:
     return result
 
 
+_RELEASE_TITLE_EDITION_WORDS = frozenset(
+    {
+        "abridged",
+        "annotated",
+        "anniversary",
+        "classics",
+        "collector",
+        "collectors",
+        "complete",
+        "deluxe",
+        "edition",
+        "editions",
+        "illustrated",
+        "novel",
+        "omnibus",
+        "reissue",
+        "reprint",
+        "revised",
+        "special",
+        "translated",
+        "translation",
+        "unabridged",
+    }
+)
+
+
+def _release_title_and_author(release_data: dict[str, Any]) -> tuple[str, str]:
+    """Trimmed release title and author; either is empty when the row is unclear."""
+    title = str(release_data.get("title") or "").strip()
+    extra = release_data.get("extra")
+    raw_author = extra.get("author") if isinstance(extra, dict) else None
+    author = raw_author.strip() if isinstance(raw_author, str) else ""
+    return title, author
+
+
+def _release_library_book(release_data: dict[str, Any], title: str) -> BookMetadata | None:
+    """Book context for matching one release row title against the user's libraries."""
+    from shelfmark.metadata_providers import BookMetadata
+
+    _, author = _release_title_and_author(release_data)
+    if not title or not author:
+        return None
+    return BookMetadata(
+        provider=str(release_data.get("source") or "release"),
+        provider_id=str(release_data.get("source_id") or ""),
+        title=title,
+        search_title=title,
+        search_author=author,
+        authors=[author],
+    )
+
+
+def _release_title_candidates(title: str) -> list[str]:
+    """Titles to try for an owned match: the full title, then without bracketed notes."""
+    candidates = [title]
+    without_brackets = re.sub(r"\s*[\(\[][^\)\]]*[\)\]]", "", title).strip()
+    if without_brackets and without_brackets not in candidates:
+        candidates.append(without_brackets)
+    return candidates
+
+
+def _release_title_is_clear(title: str) -> bool:
+    """Whether a missing verdict for this release title can be trusted.
+
+    Edition notes, subtitle punctuation, and edition words make a real book fail the
+    fuzzy matcher. Such rows can still show an owned match, but never a missing badge.
+    """
+    if re.search(r"[\(\[][^\)\]]*[\)\]]", title):
+        return False
+    if re.search(r":|\s[-–—]\s", title):
+        return False
+    tokens = set(re.findall(r"[a-z0-9]+", title.lower()))
+    return not (tokens & _RELEASE_TITLE_EDITION_WORDS)
+
+
+def _attach_release_library_ownership(
+    release_data: dict[str, Any],
+    attach_library_ownership: Callable[[Any, dict[str, Any]], None],
+) -> None:
+    """Match one release row to the libraries and keep only a trustworthy verdict."""
+    title, author = _release_title_and_author(release_data)
+    if not title or not author:
+        return
+
+    verdicts: list[dict[str, Any]] = []
+    for candidate in _release_title_candidates(title):
+        release_book = _release_library_book(release_data, candidate)
+        if release_book is None:
+            continue
+        result: dict[str, Any] = {}
+        attach_library_ownership(release_book, result)
+        verdict = result.get("library")
+        if isinstance(verdict, dict):
+            verdicts.append(verdict)
+
+    if not verdicts:
+        return
+
+    clear_title = _release_title_is_clear(title)
+    library: dict[str, str | None] = {}
+    for verdict in verdicts:
+        for content_type in ("ebook", "audiobook"):
+            if content_type not in verdict:
+                continue
+            holding = verdict[content_type]
+            if holding == "owned":
+                library[content_type] = "owned"
+            elif holding == "collection" and library.get(content_type) != "owned":
+                library[content_type] = "collection"
+            elif holding is None and clear_title and content_type not in library:
+                library[content_type] = None
+    if library:
+        release_data["library"] = library
+
+
 def register_release_routes(
     app: Flask,
     login_required: Callable[..., Any],
@@ -405,6 +520,7 @@ def register_release_routes(
     load_policy_settings: Callable[[], dict[str, Any]],
     resolve_status_scope: Callable[..., tuple[bool, int | None, bool]],
     attach_library_ownership: Callable[[Any, dict[str, Any]], None],
+    library_status: Callable[[], list[dict[str, Any]]],
     emit_request_updates: Callable[[list[dict[str, Any]]], None] | None = None,
 ) -> None:
     """Register the release listing, download, source list and source record routes."""
@@ -831,8 +947,10 @@ def register_release_routes(
                     if error is not None:
                         errors.append(error)
 
-            # Convert Release objects to dicts
+            # Convert Release objects to dicts and match each row to the libraries.
             releases_data = [_serialize_release(release) for release in all_releases]
+            for release_data in releases_data:
+                _attach_release_library_ownership(release_data, attach_library_ownership)
 
             # Get column config from the first source searched
             # Reuse the same instance to get any dynamic data (e.g., online_servers for IRC)
@@ -880,6 +998,7 @@ def register_release_routes(
                 "sources_searched": sources_to_search,
                 "column_config": column_config,
                 "search_info": search_info,
+                "library_status": library_status(),
             }
 
             if errors:

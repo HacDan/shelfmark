@@ -329,6 +329,128 @@ def test_cache_is_kept_per_provider(providers: list[_Provider]) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# Status line
+# --------------------------------------------------------------------------- #
+def test_status_reports_each_enabled_library(providers: list[_Provider], clock: list[float]) -> None:
+    calibre = _Provider("calibre", {"ebook"}, [_DCC_ENTRY, _entry("other")])
+    audio = _Provider("audio", {"audiobook"}, [])
+    disabled = _Provider("disabled", {"ebook"}, [_DCC_ENTRY], enabled=False)
+    providers.extend([calibre, audio, disabled])
+
+    assert library_index.status() == [
+        {
+            "name": "calibre",
+            "display_name": "Calibre",
+            "content_types": ["ebook"],
+            "state": "ready",
+            "item_count": 2,
+            "age_seconds": 0.0,
+            "message": None,
+        },
+        {
+            "name": "audio",
+            "display_name": "Audio",
+            "content_types": ["audiobook"],
+            "state": "ready",
+            "item_count": 0,
+            "age_seconds": 0.0,
+            "message": None,
+        },
+    ]
+    assert disabled.fetches == 0
+
+
+def test_status_is_empty_when_no_library_check_is_enabled(providers: list[_Provider]) -> None:
+    providers.append(_Provider("ebook", {"ebook"}, enabled=False))
+
+    assert library_index.status() == []
+
+
+def test_status_reports_cache_age_without_refetching(
+    providers: list[_Provider], clock: list[float]
+) -> None:
+    provider = _Provider("ebook", {"ebook"}, [_DCC_ENTRY])
+    providers.append(provider)
+
+    assert library_index.status()[0]["age_seconds"] == 0.0
+    clock[0] += 125
+    result = library_index.status()
+
+    assert provider.fetches == 1
+    assert result[0]["age_seconds"] == 125.0
+
+
+def test_status_reports_a_stale_library_when_refresh_fails(
+    providers: list[_Provider], clock: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = _Provider("ebook", {"ebook"}, [_DCC_ENTRY])
+    providers.append(provider)
+    assert library_index.status()[0]["state"] == "ready"
+
+    provider.error = RuntimeError("boom")
+    clock[0] += library_index._CACHE_TTL_SECONDS + 1
+    warnings = _warnings(monkeypatch)
+
+    result = library_index.status()[0]
+
+    assert result == {
+        "name": "ebook",
+        "display_name": "Ebook",
+        "content_types": ["ebook"],
+        "state": "stale",
+        "item_count": 1,
+        "age_seconds": float(library_index._CACHE_TTL_SECONDS + 1),
+        "message": "boom",
+    }
+    assert provider.fetches == 2
+    assert len(warnings) == 1
+
+    # Inside the failure back-off the stale answer is reused without another read.
+    clock[0] += 10
+    assert library_index.status()[0]["state"] == "stale"
+    assert provider.fetches == 2
+
+
+def test_status_returns_to_ready_after_a_successful_refresh(
+    providers: list[_Provider], clock: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = _Provider("ebook", {"ebook"}, [_DCC_ENTRY])
+    providers.append(provider)
+    provider.error = RuntimeError("boom")
+    _warnings(monkeypatch)
+    clock[0] += library_index._CACHE_TTL_SECONDS + 1
+    assert library_index.status()[0]["state"] == "unavailable"
+
+    provider.error = None
+    clock[0] += library_index._FAILURE_BACKOFF_SECONDS + 2
+    result = library_index.status()[0]
+
+    assert result["state"] == "ready"
+    assert result["message"] is None
+    assert result["item_count"] == 1
+    assert provider.fetches == 2
+
+
+def test_status_reports_an_unavailable_library_without_a_cache(
+    providers: list[_Provider], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    providers.append(_Provider("ebook", {"ebook"}, error=OSError("mount gone")))
+    _warnings(monkeypatch)
+
+    assert library_index.status() == [
+        {
+            "name": "ebook",
+            "display_name": "Ebook",
+            "content_types": ["ebook"],
+            "state": "unavailable",
+            "item_count": None,
+            "age_seconds": None,
+            "message": "mount gone",
+        }
+    ]
+
+
+# --------------------------------------------------------------------------- #
 # Settings test button
 # --------------------------------------------------------------------------- #
 def test_connection_reports_the_count_and_primes_the_cache(providers: list[_Provider]) -> None:
@@ -569,10 +691,32 @@ def test_a_strict_check_still_answers_from_a_stale_cache(
     assert library_index.is_in_library(_book(), "ebook", strict=True) is True
 
 
-def test_a_down_library_leaves_the_badges_fail_open(providers: list[_Provider]) -> None:
+def test_a_down_library_omits_ownership_instead_of_claiming_a_miss(
+    providers: list[_Provider], monkeypatch: pytest.MonkeyPatch
+) -> None:
     providers.append(_Provider("ebook", {"ebook"}, error=OSError("mount gone")))
+    _warnings(monkeypatch)
 
-    assert library_index.ownership(_book()) == {"ebook": None}
+    assert library_index.ownership(_book()) is None
+
+
+def test_a_stale_library_reports_owned_but_not_a_verified_miss(
+    providers: list[_Provider], clock: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = _Provider("ebook", {"ebook"}, [_DCC_ENTRY])
+    providers.append(provider)
+    miss = _book(title="Something Else", authors=["Someone Else"])
+
+    assert library_index.ownership(_book()) == {"ebook": "owned"}
+    assert library_index.ownership(miss) == {"ebook": None}
+
+    provider.error = RuntimeError("boom")
+    clock[0] += library_index._CACHE_TTL_SECONDS + 1
+    _warnings(monkeypatch)
+
+    assert library_index.ownership(_book()) == {"ebook": "owned"}
+    assert library_index.ownership(miss) is None
+    assert provider.fetches == 2
 
 
 def test_require_ready_names_the_library_that_cannot_be_read(providers: list[_Provider]) -> None:

@@ -495,6 +495,7 @@ function App() {
     books,
     setBooks,
     isSearching,
+    lastSearchQuery,
     searchInput,
     setSearchInput,
     showAdvanced,
@@ -514,6 +515,7 @@ function App() {
     loadMore,
     totalFound,
     directTotalResults,
+    libraryStatus,
     resultsSourceUrl,
   } = useSearch({
     showToast,
@@ -2652,8 +2654,11 @@ function App() {
           />
 
           <ResultsSection
+            // A new search starts with no library filter; Load More keeps the same key.
+            key={`${effectiveSearchMode}:${lastSearchQuery}`}
             books={books}
             visible={hasResults}
+            libraryStatus={libraryStatus}
             onDetails={handleShowDetails}
             onDownload={handleDownload}
             onGetReleases={handleGetReleases}

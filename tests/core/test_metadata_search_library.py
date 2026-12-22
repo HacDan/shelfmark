@@ -42,7 +42,7 @@ class _StubProvider:
         return next((b for b in self._books if b.provider_id == book_id), None)
 
 
-def _search(main_module, client, ownership):
+def _search(main_module, client, ownership, library_status=None):
     book = BookMetadata(provider="stub", provider_id="42", title="Dungeon Crawler Carl")
     stub = _StubProvider([book])
     with (
@@ -53,22 +53,52 @@ def _search(main_module, client, ownership):
         patch("shelfmark.metadata_providers.get_provider", return_value=stub),
         patch("shelfmark.metadata_providers.get_configured_provider", return_value=stub),
         patch("shelfmark.core.library_index.ownership", ownership),
+        patch("shelfmark.core.library_index.status", return_value=library_status or []),
     ):
         response = client.get("/api/metadata/search?query=carl&provider=stub")
     assert response.status_code == 200, response.get_json()
-    return response.get_json()["books"][0]
+    return response.get_json()
 
 
 def test_search_results_carry_library_ownership(main_module, client):
-    result = _search(main_module, client, lambda book: {"ebook": True, "audiobook": False})
+    result = _search(main_module, client, lambda book: {"ebook": True, "audiobook": False})[
+        "books"
+    ][0]
 
     assert result["library"] == {"ebook": True, "audiobook": False}
 
 
-def test_search_results_omit_library_when_no_check_is_enabled(main_module, client):
-    result = _search(main_module, client, lambda book: None)
+def test_search_results_can_report_checked_misses(main_module, client):
+    result = _search(main_module, client, lambda book: {"ebook": None, "audiobook": None})[
+        "books"
+    ][0]
 
-    assert "library" not in result
+    assert result["library"] == {"ebook": None, "audiobook": None}
+
+
+def test_search_results_omit_library_when_no_check_is_enabled(main_module, client):
+    body = _search(main_module, client, lambda book: None)
+
+    assert "library" not in body["books"][0]
+    assert body["library_status"] == []
+
+
+def test_search_response_reports_library_status(main_module, client):
+    status = [
+        {
+            "name": "calibre",
+            "display_name": "Calibre",
+            "content_types": ["ebook"],
+            "state": "ready",
+            "item_count": 12,
+            "age_seconds": 4.0,
+            "message": None,
+        }
+    ]
+
+    body = _search(main_module, client, lambda book: None, status)
+
+    assert body["library_status"] == status
 
 
 def test_search_passes_the_logged_in_user_to_the_provider(main_module, client):

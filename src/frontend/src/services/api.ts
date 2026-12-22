@@ -14,6 +14,7 @@ import type {
   MetadataSearchConfig,
   PackBook,
   InspectReleaseResponse,
+  LibraryProviderStatus,
 } from '../types';
 import type {
   ActionResult,
@@ -281,8 +282,12 @@ async function fetchJSON<T>(
 // API functions
 export const searchBooks = async (
   query: string,
-): Promise<{ books: Book[]; totalResults: number | string | null }> => {
-  if (!query) return { books: [], totalResults: null };
+): Promise<{
+  books: Book[];
+  totalResults: number | string | null;
+  libraryStatus: LibraryProviderStatus[];
+}> => {
+  if (!query) return { books: [], totalResults: null, libraryStatus: [] };
   const response = await fetchJSON<ReleasesResponse>(
     `${API_BASE}/releases?source=direct_download&${query}`,
     {},
@@ -292,7 +297,11 @@ export const searchBooks = async (
   const firstSource = response.sources_searched?.[0];
   const searchInfo = firstSource ? response.search_info?.[firstSource] : undefined;
   const totalResults = searchInfo?.total_results ?? null;
-  return { books: response.releases.map(transformReleaseToDirectBook), totalResults };
+  return {
+    books: response.releases.map(transformReleaseToDirectBook),
+    totalResults,
+    libraryStatus: response.library_status ?? [],
+  };
 };
 
 // Metadata search response type (internal)
@@ -305,6 +314,7 @@ interface MetadataSearchResponse {
   has_more?: boolean;
   source_url?: string;
   source_title?: string;
+  library_status?: LibraryProviderStatus[];
 }
 
 // Metadata search result with pagination info
@@ -315,6 +325,7 @@ interface MetadataSearchResult {
   hasMore: boolean;
   sourceUrl?: string;
   sourceTitle?: string;
+  libraryStatus: LibraryProviderStatus[];
 }
 
 export interface DynamicFieldOption {
@@ -352,7 +363,7 @@ export const searchMetadata = async (
   const hasFields = Object.values(fields).some((v) => v !== '' && v !== false);
 
   if (!query && !hasFields) {
-    return { books: [], page: 1, totalFound: 0, hasMore: false };
+    return { books: [], page: 1, totalFound: 0, hasMore: false, libraryStatus: [] };
   }
 
   const params = new URLSearchParams();
@@ -385,6 +396,7 @@ export const searchMetadata = async (
     hasMore: response.has_more || false,
     sourceUrl: response.source_url,
     sourceTitle: response.source_title,
+    libraryStatus: response.library_status ?? [],
   };
 };
 

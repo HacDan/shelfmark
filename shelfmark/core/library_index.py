@@ -49,6 +49,7 @@ class _CacheSlot:
     fetched_at: float = 0.0
     fingerprint: object | None = None
     failed_at: float | None = None
+    last_error: str | None = None
 
 
 _lock = threading.Lock()
@@ -67,6 +68,7 @@ def _store(provider_name: str, entries: list[LibraryEntry], fingerprint: object 
         slot.fetched_at = time.monotonic()
         slot.fingerprint = fingerprint
         slot.failed_at = None
+        slot.last_error = None
 
 
 class LibraryUnavailableError(RuntimeError):
@@ -116,6 +118,7 @@ def _entries_for(provider: LibraryProvider, *, strict: bool = False) -> list[Lib
     except Exception as exc:
         with _lock:
             slot.failed_at = time.monotonic()
+            slot.last_error = str(exc)
             stale = slot.entries
         if stale is not None:
             logger.warning(
@@ -340,28 +343,89 @@ def is_in_library(
     )
 
 
-def _holding(book: BookMetadata, content_type: str) -> str | None:
-    """Strongest holding across the enabled libraries for one content type."""
-    kinds = {
-        match_entries(book, _entries_for(provider)) for provider in _enabled_providers(content_type)
-    }
+def _provider_is_ready(provider_name: str) -> bool:
+    """True when the provider has an index and its last read did not fail."""
+    slot = _slot(provider_name)
+    with _lock:
+        return slot.entries is not None and slot.failed_at is None
+
+
+def _holding(book: BookMetadata, providers: list[LibraryProvider]) -> tuple[str | None, bool]:
+    """Strongest holding for one content type, and whether every provider was healthy."""
+    kinds: set[str | None] = set()
+    all_ready = True
+    for provider in providers:
+        kinds.add(match_entries(book, _entries_for(provider)))
+        if not _provider_is_ready(provider.name):
+            all_ready = False
     if "owned" in kinds:
-        return "owned"
-    return "collection" if "collection" in kinds else None
+        holding = "owned"
+    elif "collection" in kinds:
+        holding = "collection"
+    else:
+        holding = None
+    return holding, all_ready
 
 
 def ownership(book: BookMetadata) -> dict[str, str | None] | None:
     """Per-format holding for the UI: ``{"ebook": "owned" | "collection" | None}``.
 
     Only content types with an enabled library are reported; None when no library
-    check is enabled at all. Fail-open like ``is_in_library``.
+    check is enabled at all. A format is ``None`` only when every enabled library for it
+    was read cleanly and none holds the book: a failed or stale check leaves that format
+    out so a caller never mistakes an unread library for a verified miss. Owned and
+    collection findings still show from a stale cache.
     """
-    result = {
-        content_type: _holding(book, content_type)
-        for content_type in ("ebook", "audiobook")
-        if _enabled_providers(content_type)
-    }
+    result: dict[str, str | None] = {}
+    for content_type in ("ebook", "audiobook"):
+        providers = _enabled_providers(content_type)
+        if not providers:
+            continue
+        holding, all_ready = _holding(book, providers)
+        if holding is not None:
+            result[content_type] = holding
+        elif all_ready:
+            result[content_type] = None
     return result or None
+
+
+def _status_for(provider: LibraryProvider) -> dict[str, Any]:
+    """State of one enabled library, using the same cache and failure back-off as lookups."""
+    _entries_for(provider)
+    slot = _slot(provider.name)
+    with _lock:
+        entries = slot.entries
+        fetched_at = slot.fetched_at
+        failed_at = slot.failed_at
+        last_error = slot.last_error
+    if entries is None:
+        state = "unavailable"
+    elif failed_at is not None:
+        state = "stale"
+    else:
+        state = "ready"
+    age_seconds: float | None = None
+    if entries is not None and fetched_at > 0:
+        age_seconds = round(max(0.0, time.monotonic() - fetched_at), 1)
+    return {
+        "name": provider.name,
+        "display_name": provider.display_name,
+        "content_types": sorted(provider.content_types),
+        "state": state,
+        "item_count": len(entries) if entries is not None else None,
+        "age_seconds": age_seconds,
+        "message": last_error,
+    }
+
+
+def status() -> list[dict[str, Any]]:
+    """Summary of each enabled library for the search results screen.
+
+    Reads through the ownership cache, so this adds no database read per search result.
+    A library that cannot be read is reported as unavailable or stale instead of failing
+    open without a trace.
+    """
+    return [_status_for(provider) for provider in all_providers() if provider.is_enabled()]
 
 
 def test_connection(provider_name: str, current_values: Mapping[str, Any] | None) -> dict[str, Any]:

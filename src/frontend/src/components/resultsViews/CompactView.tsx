@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
 import { useSearchMode } from '../../contexts/SearchModeContext';
-import type { Book, ButtonStateInfo } from '../../types';
+import type { Book, ButtonStateInfo, LibraryFormat } from '../../types';
 import { getDownloadsCount } from '../../types';
 import { bookSupportsTargets } from '../../utils/bookTargetLoader';
 import type { PendingRequestKeys } from '../../utils/requestedBooks';
@@ -9,6 +9,8 @@ import { NO_PENDING_REQUESTS } from '../../utils/requestedBooks';
 import { BookActionButton } from '../BookActionButton';
 import { BookTargetDropdown } from '../BookTargetDropdown';
 import { DisplayFieldBadges, DisplayFieldIcon, LibraryBadges, RequestedBadges } from '../shared';
+
+const NO_CHECKED_FORMATS: readonly LibraryFormat[] = [];
 
 const SkeletonLoader = () => (
   <div className="h-full w-full animate-pulse bg-linear-to-r from-gray-300 via-gray-200 to-gray-300 dark:from-gray-700 dark:via-gray-600 dark:to-gray-700" />
@@ -25,6 +27,7 @@ interface CompactViewProps {
   showSeriesPosition?: boolean;
   onShowToast?: (message: string, type: 'success' | 'error' | 'info') => void;
   pendingRequests?: PendingRequestKeys;
+  checkedFormats?: readonly LibraryFormat[];
 }
 
 export const CompactView = ({
@@ -38,6 +41,7 @@ export const CompactView = ({
   showSeriesPosition = false,
   onShowToast,
   pendingRequests = NO_PENDING_REQUESTS,
+  checkedFormats = NO_CHECKED_FORMATS,
 }: CompactViewProps) => {
   const { searchMode } = useSearchMode();
   const [isLoadingDetails, setIsLoadingDetails] = useState(false);
@@ -104,7 +108,12 @@ export const CompactView = ({
             </div>
           )}
           <div className="absolute top-2 right-2 z-10 flex flex-col items-end gap-1">
-            <LibraryBadges library={book.library} overlay className="flex-col items-end" />
+            <LibraryBadges
+              library={book.library}
+              checkedFormats={checkedFormats}
+              overlay
+              className="flex-col items-end"
+            />
             <RequestedBadges
               book={book}
               pendingRequests={pendingRequests}

@@ -92,6 +92,7 @@ def register_metadata_routes(
     login_required: Callable[..., Callable[..., Response | tuple[Response, int]]],
     resolve_auth_mode: Callable[[], str],
     attach_library_ownership: Callable[[BookMetadata, dict[str, Any]], None],
+    library_status: Callable[[], list[dict[str, Any]]],
 ) -> None:
     """Register the ``/api/metadata/...`` routes.
 
@@ -426,6 +427,7 @@ def register_metadata_routes(
                 "page": search_result.page,
                 "total_found": search_result.total_found,
                 "has_more": search_result.has_more,
+                "library_status": library_status(),
             }
             if search_result.source_url:
                 response_data["source_url"] = search_result.source_url

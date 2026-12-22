@@ -3,7 +3,14 @@ import { useNavigate } from 'react-router-dom';
 
 import { DEFAULT_SUPPORTED_FORMATS } from '../data/languages';
 import { searchBooks, searchMetadata, AuthenticationError } from '../services/api';
-import type { Book, AppConfig, AdvancedFilterState, ContentType, SearchMode } from '../types';
+import type {
+  Book,
+  AppConfig,
+  AdvancedFilterState,
+  ContentType,
+  LibraryProviderStatus,
+  SearchMode,
+} from '../types';
 import { LANGUAGE_OPTION_DEFAULT } from '../utils/languageFilters';
 import { describeSearchFailure } from '../utils/searchFailureMessage';
 
@@ -55,6 +62,8 @@ interface UseSearchReturn {
   totalFound: number;
   // Direct mode: total result count from release sources (e.g., "500+" for capped)
   directTotalResults: number | string | null;
+  // Library check state for the status line and verified-missing badges
+  libraryStatus: LibraryProviderStatus[];
   // Source URL and title for the current result set (e.g. Hardcover list page)
   resultsSourceUrl: string | undefined;
   resultsSourceTitle: string | undefined;
@@ -96,6 +105,7 @@ export function useSearch(options: UseSearchOptions): UseSearchReturn {
   const [totalFound, setTotalFound] = useState(0);
   // Direct mode: total result count from release sources (e.g., Anna's Archive)
   const [directTotalResults, setDirectTotalResults] = useState<number | string | null>(null);
+  const [libraryStatus, setLibraryStatus] = useState<LibraryProviderStatus[]>([]);
   const [resultsSourceUrl, setResultsSourceUrl] = useState<string | undefined>();
   const [resultsSourceTitle, setResultsSourceTitle] = useState<string | undefined>();
 
@@ -211,6 +221,7 @@ export function useSearch(options: UseSearchOptions): UseSearchReturn {
           setHasMore(false);
           setTotalFound(0);
           setDirectTotalResults(null);
+          setLibraryStatus([]);
           setCurrentPage(1);
           setResultsSourceUrl(undefined);
           setResultsSourceTitle(undefined);
@@ -238,6 +249,7 @@ export function useSearch(options: UseSearchOptions): UseSearchReturn {
             effectiveContentType,
             providerOverride,
           );
+          setLibraryStatus(result.libraryStatus);
           if (result.books.length > 0) {
             setBooks(result.books);
             setHasMore(result.hasMore);
@@ -276,13 +288,19 @@ export function useSearch(options: UseSearchOptions): UseSearchReturn {
       if (!query) {
         setBooks([]);
         setLastSearchQuery('');
+        setLibraryStatus([]);
         return;
       }
       setIsSearching(true);
       setLastSearchQuery(query);
 
       try {
-        const { books: results, totalResults } = await searchBooks(query);
+        const {
+          books: results,
+          totalResults,
+          libraryStatus: nextLibraryStatus,
+        } = await searchBooks(query);
+        setLibraryStatus(nextLibraryStatus);
 
         if (results.length > 0) {
           // When no explicit server-side sort is selected (empty or "downloads"),
@@ -346,6 +364,7 @@ export function useSearch(options: UseSearchOptions): UseSearchReturn {
       setHasMore(false);
       setTotalFound(0);
       setDirectTotalResults(null);
+      setLibraryStatus([]);
       setResultsSourceUrl(undefined);
       setResultsSourceTitle(undefined);
       lastSearchParamsRef.current = null;
@@ -382,6 +401,7 @@ export function useSearch(options: UseSearchOptions): UseSearchReturn {
           searchContentType,
           providerOverride,
         );
+        setLibraryStatus(result.libraryStatus);
         if (result.books.length > 0) {
           setBooks((prev) => [...prev, ...result.books]);
           setHasMore(result.hasMore);
@@ -424,6 +444,7 @@ export function useSearch(options: UseSearchOptions): UseSearchReturn {
     loadMore,
     totalFound,
     directTotalResults,
+    libraryStatus,
     resultsSourceUrl,
     resultsSourceTitle,
   };
