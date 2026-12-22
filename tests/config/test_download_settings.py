@@ -408,6 +408,36 @@ def test_download_source_settings_include_distant_path_language_toggle():
     assert "distant path" in toggle_field.description.lower()
 
 
+def test_download_source_settings_expose_only_welib_session_cookie():
+    from shelfmark.config.settings import download_source_settings
+
+    fields = download_source_settings()
+    fields_by_key = {getattr(field, "key", None): field for field in fields}
+
+    assert fields_by_key["WELIB_SESSION"].get_field_type() == "PasswordField"
+    assert "WELIB_DOWNLOAD_TOKEN" not in fields_by_key
+
+
+def test_welib_slow_source_option_unlocks_with_session_without_bypass(monkeypatch):
+    from shelfmark.config.settings import _get_slow_source_options
+
+    def _fake_get(key: str, default=None, user_id=None):
+        del user_id
+        values = {
+            "USE_CF_BYPASS": False,
+            "WELIB_SESSION": "session-value",
+        }
+        return values.get(key, default)
+
+    monkeypatch.setattr("shelfmark.core.config.config.get", _fake_get)
+    monkeypatch.setattr("shelfmark.core.mirrors.has_welib_mirror_configuration", lambda: True)
+
+    options = {option["id"]: option for option in _get_slow_source_options()}
+
+    assert options["welib"]["isLocked"] is False
+    assert options["welib"]["disabledReason"] is None
+
+
 def test_fast_source_options_lock_entries_without_mirror_or_donator_requirements(monkeypatch):
     from shelfmark.config.settings import _get_fast_source_options
 

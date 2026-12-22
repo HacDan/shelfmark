@@ -49,7 +49,7 @@ _MAX_SEARCH_BUDGET_SECONDS = 1800.0
 
 # Raised to the caller when the budget runs out, so the API can say so plainly.
 SEARCH_DEADLINE_MESSAGE = (
-    "The release search ran out of time (%.0fs). Anna's Archive is behind a protection "
+    "The release search ran out of time (%.0fs). A release source is behind a protection "
     "challenge the bypasser could not solve in that window. Raise the release search "
     "timeout if your setup is simply slow."
 )

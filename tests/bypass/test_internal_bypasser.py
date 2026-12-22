@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from shelfmark.bypass import captcha_relay
 from shelfmark.download.network import get_public_session as _shared_session
 
 
@@ -30,6 +31,187 @@ def test_diamwall_is_detected_until_the_challenge_clears():
         "Please wait while DiamWall checks your browser",
         "https://example.com",
     )
+
+
+def test_hcaptcha_page_is_detected_and_not_treated_as_bypassed():
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+
+    class HCaptchaPage:
+        async def get_title(self):
+            return "Verify you are human by completing the action below. - WeLib"
+
+        async def evaluate(self, expression):
+            if "h-captcha" in expression:
+                return True
+            return "Welcome \U0001f600\U0001f600\U0001f600\U0001f600"
+
+        async def get_current_url(self):
+            return "https://welib.gl/verify_captcha"
+
+    assert asyncio.run(internal_bypasser._detect_challenge_type(HCaptchaPage())) == "hcaptcha"
+    assert asyncio.run(internal_bypasser._is_bypassed(HCaptchaPage())) is False
+    assert not internal_bypasser._is_bypassed_content(
+        "Verify you are human by completing the action below. - WeLib",
+        "Welcome \U0001f600\U0001f600\U0001f600\U0001f600",
+        "https://welib.gl/verify_captcha",
+    )
+
+
+def test_hcaptcha_method_stops_when_image_challenge_opens(monkeypatch):
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+
+    calls: list = []
+    challenge_visible = False
+
+    class HCaptchaPage:
+        async def solve_captcha(self):
+            calls.append("solve_captcha")
+            return False
+
+        async def is_element_visible(self, selector):
+            calls.append(("visible", selector))
+            return selector == "iframe[data-hcaptcha-widget-id]"
+
+        async def bring_to_front(self):
+            calls.append("front")
+
+        async def click_with_offset(self, selector, x, y, center=True):
+            nonlocal challenge_visible
+            calls.append(("click", selector, x, y, center))
+            challenge_visible = True
+
+        async def evaluate(self, expression):
+            return challenge_visible and "hCaptcha challenge" in expression
+
+    async def fake_is_bypassed(_page):
+        return False
+
+    async def fake_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(internal_bypasser, "_is_bypassed", fake_is_bypassed)
+    monkeypatch.setattr(internal_bypasser.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(internal_bypasser._RNG, "uniform", lambda _a, _b: 0)
+
+    assert asyncio.run(internal_bypasser._bypass_method_cdp_gui_click(HCaptchaPage())) is False
+    clicks = [call for call in calls if call[0] == "click"]
+    assert clicks == [("click", "iframe[data-hcaptcha-widget-id]", 30, 36, False)]
+    assert ("visible", 'iframe[title*="hCaptcha"]') not in calls
+
+
+def test_bypass_stops_after_hcaptcha_image_challenge(monkeypatch):
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+
+    method_calls = []
+
+    async def fake_method(_page):
+        method_calls.append("called")
+        return False
+
+    async def fake_is_bypassed(_page):
+        return False
+
+    async def fake_detect(_page):
+        return "hcaptcha"
+
+    async def fake_challenge_visible(_page):
+        return True
+
+    monkeypatch.setattr(internal_bypasser, "BYPASS_METHODS", [fake_method])
+    monkeypatch.setattr(internal_bypasser, "_is_bypassed", fake_is_bypassed)
+    monkeypatch.setattr(internal_bypasser, "_detect_challenge_type", fake_detect)
+    monkeypatch.setattr(
+        internal_bypasser, "_has_visible_hcaptcha_challenge", fake_challenge_visible
+    )
+
+    from shelfmark.bypass import ChallengeNotSolvedError
+
+    with pytest.raises(ChallengeNotSolvedError, match="image challenge"):
+        asyncio.run(internal_bypasser._bypass(SimpleNamespace(), max_retries=3))
+    assert method_calls == ["called"]
+
+
+def test_hcaptcha_method_clicks_checkbox_with_offset_and_waits_for_navigation(monkeypatch):
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+
+    calls: list = []
+    solved = False
+
+    class HCaptchaPage:
+        async def solve_captcha(self):
+            calls.append("solve_captcha")
+            return False
+
+        async def is_element_visible(self, selector):
+            calls.append(("visible", selector))
+            return selector == "iframe[data-hcaptcha-widget-id]"
+
+        async def bring_to_front(self):
+            calls.append("front")
+
+        async def click_with_offset(self, selector, x, y, center=True):
+            nonlocal solved
+            calls.append(("click", selector, x, y, center))
+            solved = True
+
+    async def fake_is_bypassed(_page):
+        return solved
+
+    async def fake_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(internal_bypasser, "_is_bypassed", fake_is_bypassed)
+    monkeypatch.setattr(internal_bypasser.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(internal_bypasser._RNG, "uniform", lambda _a, _b: 0)
+
+    assert asyncio.run(internal_bypasser._bypass_method_cdp_gui_click(HCaptchaPage())) is True
+    assert calls[0] == "solve_captcha"
+    assert ("click", "iframe[data-hcaptcha-widget-id]", 30, 36, False) in calls
+
+
+def test_initial_cookies_are_set_on_the_browser_before_navigation():
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+
+    captured = []
+
+    class FakeCookies:
+        async def set_all(self, cookies):
+            captured.extend(cookies)
+
+    driver = SimpleNamespace(cookies=FakeCookies())
+    asyncio.run(
+        internal_bypasser._set_initial_cookies(
+            driver, "https://welib.gl/search?q=dune", {"session": "abc"}
+        )
+    )
+
+    assert len(captured) == 1
+    cookie = captured[0]
+    assert cookie.name == "session"
+    assert cookie.value == "abc"
+    assert cookie.url == "https://welib.gl/"
+    assert cookie.path == "/"
+    assert cookie.secure is True
+    assert cookie.http_only is True
+
+
+def test_extract_cookies_ignores_third_party_hcaptcha_cookies(monkeypatch):
+    import shelfmark.bypass.cookie_store as cookie_store
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+
+    monkeypatch.setattr(cookie_store, "_cf_cookies", {})
+    monkeypatch.setattr(cookie_store, "_cf_user_agents", {})
+    monkeypatch.setattr(cookie_store, "_get_full_cookie_domains", lambda: {"welib.gl"})
+
+    cookie_store.store_extracted_cookies(
+        url="https://welib.gl/verify_captcha",
+        cookies=[
+            {"name": "session", "value": "verified", "domain": ".welib.gl"},
+            {"name": "__cf_bm", "value": "third-party", "domain": ".hcaptcha.com"},
+        ],
+    )
+
+    assert internal_bypasser.get_cf_cookies_for_domain("welib.gl") == {"session": "verified"}
 
 
 def test_bypass_tries_all_methods_before_abort(monkeypatch):
@@ -665,7 +847,7 @@ def test_public_mirrors_are_shared_with_the_helper_both_ways(monkeypatch, tmp_pa
     network = internal_bypasser.network
     sent = []
 
-    def _run(payload, *_args):
+    def _run(payload, *_args, **_kwargs):
         sent.append(payload)
         return {"ok": True, "html": "x", "public_mirror_hosts": ["seen-by-helper.example"]}
 
@@ -1096,3 +1278,521 @@ def test_helper_watchdog_waits_while_its_parent_is_alive(monkeypatch):
     internal_bypasser._watch_parent_process(999, interval=0.5)
 
     assert sleeps == [0.5, 0.5]
+
+
+class _FakeRelayChannel:
+    def __init__(self, commands=None):
+        self.challenge_id = "relay-test"
+        self.commands = list(commands or [])
+        self.opened = None
+        self.updates = []
+        self.closed = None
+
+    def open(self, *, host, image):
+        self.opened = (host, image)
+
+    def update(self, image):
+        self.updates.append(image)
+
+    def poll_command(self):
+        return self.commands.pop(0) if self.commands else None
+
+    def close(self, reason):
+        self.closed = reason
+
+
+def test_coerce_unit_fraction_rejects_non_numbers_and_out_of_range():
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+
+    assert internal_bypasser._coerce_unit_fraction(0) == 0.0
+    assert internal_bypasser._coerce_unit_fraction(1) == 1.0
+    assert internal_bypasser._coerce_unit_fraction(0.5) == 0.5
+    for value in (None, True, False, "0.5", -0.1, 1.1, float("nan")):
+        assert internal_bypasser._coerce_unit_fraction(value) is None
+
+
+def test_relay_channel_selection_uses_local_or_file_channel(tmp_path):
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+    from shelfmark.bypass.captcha_relay import (
+        FileChallengeChannel,
+        InteractionContext,
+        LocalChallengeChannel,
+    )
+
+    assert internal_bypasser._relay_channel_for(None) is None
+    assert internal_bypasser._relay_channel_for(InteractionContext(enabled=False)) is None
+
+    local = internal_bypasser._relay_channel_for(InteractionContext(user_id=7, enabled=True))
+    assert isinstance(local, LocalChallengeChannel)
+
+    file_channel = internal_bypasser._relay_channel_for(
+        InteractionContext(user_id=7, enabled=True, file_relay_dir=tmp_path / "relay")
+    )
+    assert isinstance(file_channel, FileChallengeChannel)
+    assert (tmp_path / "relay").is_dir()
+
+
+def test_interactive_hcaptcha_relays_clicks_and_pushes_fresh_images(monkeypatch):
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+    from shelfmark.bypass.captcha_relay import InteractionContext
+
+    channel = _FakeRelayChannel(
+        commands=[
+            {"type": "click", "x": 0.25, "y": 0.75},
+            {"type": "click", "x": 0.5, "y": 0.5},
+        ]
+    )
+    clicks = []
+    state = {"solved": False}
+
+    async def fake_capture(_page):
+        return f"image-{len(clicks) + 1}"
+
+    async def fake_click(_page, x, y):
+        clicks.append((x, y))
+        state["solved"] = len(clicks) >= 2
+        return True
+
+    async def fake_bypassed(_page):
+        return state["solved"]
+
+    async def fake_visible(_page):
+        return True
+
+    async def fake_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(internal_bypasser, "_relay_channel_for", lambda _interaction: channel)
+    monkeypatch.setattr(internal_bypasser, "_capture_hcaptcha_challenge_image", fake_capture)
+    monkeypatch.setattr(internal_bypasser, "_click_hcaptcha_challenge", fake_click)
+    monkeypatch.setattr(internal_bypasser, "_is_bypassed", fake_bypassed)
+    monkeypatch.setattr(internal_bypasser, "_has_visible_hcaptcha_challenge", fake_visible)
+    monkeypatch.setattr(internal_bypasser.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(captcha_relay.manager, "has_clients", lambda _owner: True)
+
+    result = asyncio.run(
+        internal_bypasser._solve_hcaptcha_interactive(
+            SimpleNamespace(), "welib.gl", None, InteractionContext(user_id=7, enabled=True)
+        )
+    )
+
+    assert result is True
+    assert channel.opened == ("welib.gl", "image-1")
+    assert clicks == [(0.25, 0.75), (0.5, 0.5)]
+    assert channel.updates == ["image-2"]
+    assert channel.closed == "solved"
+
+
+def test_interactive_hcaptcha_cancel_command_stops_the_bypass(monkeypatch):
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+    from shelfmark.bypass import ChallengeNotSolvedError
+    from shelfmark.bypass.captcha_relay import InteractionContext
+
+    channel = _FakeRelayChannel(commands=[{"type": "cancel"}])
+    clicks = []
+
+    async def fake_capture(_page):
+        return "image-1"
+
+    async def fake_click(_page, x, y):
+        clicks.append((x, y))
+        return True
+
+    async def fake_bypassed(_page):
+        return False
+
+    monkeypatch.setattr(internal_bypasser, "_relay_channel_for", lambda _interaction: channel)
+    monkeypatch.setattr(internal_bypasser, "_capture_hcaptcha_challenge_image", fake_capture)
+    monkeypatch.setattr(internal_bypasser, "_click_hcaptcha_challenge", fake_click)
+    monkeypatch.setattr(internal_bypasser, "_is_bypassed", fake_bypassed)
+    monkeypatch.setattr(captcha_relay.manager, "has_clients", lambda _owner: True)
+
+    with pytest.raises(ChallengeNotSolvedError, match="cancelled"):
+        asyncio.run(
+            internal_bypasser._solve_hcaptcha_interactive(
+                SimpleNamespace(), "welib.gl", None, InteractionContext(user_id=7, enabled=True)
+            )
+        )
+
+    assert channel.opened == ("welib.gl", "image-1")
+    assert clicks == []
+    assert channel.closed == "cancelled"
+
+
+def test_interactive_hcaptcha_abort_command_stops_the_bypass(monkeypatch):
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+    from shelfmark.bypass import ChallengeNotSolvedError
+    from shelfmark.bypass.captcha_relay import InteractionContext
+
+    channel = _FakeRelayChannel(
+        commands=[{"type": "abort", "message": "no Shelfmark window is open"}]
+    )
+
+    async def fake_capture(_page):
+        return "image-1"
+
+    async def fake_bypassed(_page):
+        return False
+
+    monkeypatch.setattr(internal_bypasser, "_relay_channel_for", lambda _interaction: channel)
+    monkeypatch.setattr(internal_bypasser, "_capture_hcaptcha_challenge_image", fake_capture)
+    monkeypatch.setattr(internal_bypasser, "_is_bypassed", fake_bypassed)
+    monkeypatch.setattr(captcha_relay.manager, "has_clients", lambda _owner: True)
+
+    with pytest.raises(ChallengeNotSolvedError, match="no Shelfmark window is open"):
+        asyncio.run(
+            internal_bypasser._solve_hcaptcha_interactive(
+                SimpleNamespace(), "welib.gl", None, InteractionContext(user_id=7, enabled=True)
+            )
+        )
+
+    assert channel.closed == "unavailable"
+
+
+def test_interactive_hcaptcha_times_out(monkeypatch):
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+    from shelfmark.bypass import ChallengeNotSolvedError
+    from shelfmark.bypass.captcha_relay import InteractionContext
+
+    channel = _FakeRelayChannel()
+
+    async def fake_capture(_page):
+        return "image-1"
+
+    async def fake_bypassed(_page):
+        return False
+
+    monkeypatch.setattr(internal_bypasser, "_relay_channel_for", lambda _interaction: channel)
+    monkeypatch.setattr(internal_bypasser, "_capture_hcaptcha_challenge_image", fake_capture)
+    monkeypatch.setattr(internal_bypasser, "_is_bypassed", fake_bypassed)
+    monkeypatch.setattr(internal_bypasser, "CAPTCHA_RELAY_TIMEOUT_SECONDS", 0.0)
+    monkeypatch.setattr(captcha_relay.manager, "has_clients", lambda _owner: True)
+
+    with pytest.raises(ChallengeNotSolvedError, match="not solved in time"):
+        asyncio.run(
+            internal_bypasser._solve_hcaptcha_interactive(
+                SimpleNamespace(), "welib.gl", None, InteractionContext(user_id=7, enabled=True)
+            )
+        )
+
+    assert channel.opened == ("welib.gl", "image-1")
+    assert channel.closed == "timeout"
+
+
+def test_interactive_hcaptcha_fails_when_no_window_connects(monkeypatch):
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+    from shelfmark.bypass import ChallengeNotSolvedError
+    from shelfmark.bypass.captcha_relay import InteractionContext
+
+    channel = _FakeRelayChannel()
+
+    async def fake_capture(_page):
+        return "image-1"
+
+    async def fake_bypassed(_page):
+        return False
+
+    monkeypatch.setattr(internal_bypasser, "_relay_channel_for", lambda _interaction: channel)
+    monkeypatch.setattr(internal_bypasser, "_capture_hcaptcha_challenge_image", fake_capture)
+    monkeypatch.setattr(internal_bypasser, "_is_bypassed", fake_bypassed)
+    monkeypatch.setattr(captcha_relay, "CAPTCHA_CLIENT_WAIT_SECONDS", 0.0)
+    monkeypatch.setattr(captcha_relay.manager, "has_clients", lambda _owner: False)
+
+    with pytest.raises(ChallengeNotSolvedError, match="no Shelfmark window is open"):
+        asyncio.run(
+            internal_bypasser._solve_hcaptcha_interactive(
+                SimpleNamespace(), "welib.gl", None, InteractionContext(user_id=7, enabled=True)
+            )
+        )
+
+    assert channel.closed == "unavailable"
+
+
+def test_interactive_hcaptcha_lets_the_parent_guard_clients_in_helper_mode(monkeypatch, tmp_path):
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+    from shelfmark.bypass.captcha_relay import InteractionContext
+
+    channel = _FakeRelayChannel(commands=[{"type": "click", "x": 0.25, "y": 0.75}])
+    state = {"solved": False}
+
+    async def fake_capture(_page):
+        return "image-1"
+
+    async def fake_click(_page, x, y):
+        del x, y
+        state["solved"] = True
+        return True
+
+    async def fake_bypassed(_page):
+        return state["solved"]
+
+    async def fake_sleep(_seconds):
+        return None
+
+    async def fake_has_clients(_owner):
+        return False
+
+    monkeypatch.setattr(internal_bypasser, "_relay_channel_for", lambda _interaction: channel)
+    monkeypatch.setattr(internal_bypasser, "_capture_hcaptcha_challenge_image", fake_capture)
+    monkeypatch.setattr(internal_bypasser, "_click_hcaptcha_challenge", fake_click)
+    monkeypatch.setattr(internal_bypasser, "_is_bypassed", fake_bypassed)
+    monkeypatch.setattr(internal_bypasser.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(captcha_relay.manager, "has_clients", fake_has_clients)
+
+    result = asyncio.run(
+        internal_bypasser._solve_hcaptcha_interactive(
+            SimpleNamespace(),
+            "welib.gl",
+            None,
+            InteractionContext(user_id=7, enabled=True, file_relay_dir=tmp_path / "relay"),
+        )
+    )
+
+    assert result is True
+    assert channel.closed == "solved"
+
+
+def test_interactive_hcaptcha_returns_false_when_capture_fails(monkeypatch):
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+    from shelfmark.bypass.captcha_relay import InteractionContext
+
+    channel = _FakeRelayChannel()
+
+    async def fake_capture(_page):
+        return None
+
+    monkeypatch.setattr(internal_bypasser, "_relay_channel_for", lambda _interaction: channel)
+    monkeypatch.setattr(internal_bypasser, "_capture_hcaptcha_challenge_image", fake_capture)
+
+    result = asyncio.run(
+        internal_bypasser._solve_hcaptcha_interactive(
+            SimpleNamespace(), "welib.gl", None, InteractionContext(user_id=7, enabled=True)
+        )
+    )
+
+    assert result is False
+    assert channel.opened is None
+    assert channel.closed is None
+
+
+def test_bypass_hands_a_visible_hcaptcha_challenge_to_the_interactive_relay(monkeypatch):
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+    from shelfmark.bypass.captcha_relay import InteractionContext
+
+    calls = []
+    interaction = InteractionContext(user_id=7, enabled=True)
+
+    async def fake_method(_page):
+        return False
+
+    async def fake_is_bypassed(_page):
+        return False
+
+    async def fake_detect(_page):
+        return "hcaptcha"
+
+    async def fake_visible(_page):
+        return True
+
+    async def fake_host(_page):
+        return "welib.gl"
+
+    async def fake_solve(_page, host, _cancel, ctx):
+        calls.append((host, ctx))
+        return True
+
+    monkeypatch.setattr(internal_bypasser, "BYPASS_METHODS", [fake_method])
+    monkeypatch.setattr(internal_bypasser, "_is_bypassed", fake_is_bypassed)
+    monkeypatch.setattr(internal_bypasser, "_detect_challenge_type", fake_detect)
+    monkeypatch.setattr(internal_bypasser, "_has_visible_hcaptcha_challenge", fake_visible)
+    monkeypatch.setattr(internal_bypasser, "_hcaptcha_challenge_host", fake_host)
+    monkeypatch.setattr(internal_bypasser, "_solve_hcaptcha_interactive", fake_solve)
+
+    result = asyncio.run(
+        internal_bypasser._bypass(SimpleNamespace(), max_retries=1, interaction=interaction)
+    )
+
+    assert result is True
+    assert calls == [("welib.gl", interaction)]
+
+
+def test_helper_child_uses_the_relay_context_from_the_parent(monkeypatch, tmp_path):
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+    from shelfmark.bypass.captcha_relay import InteractionContext, current_interaction
+
+    seen = []
+
+    def fake_get(_url, retry=None, cancel_flag=None, *, cookies=None):
+        seen.append((current_interaction(), cookies))
+        return "<html>ok</html>"
+
+    monkeypatch.setattr(internal_bypasser, "get", fake_get)
+    relay_dir = tmp_path / "relay"
+    first = tmp_path / "first.json"
+    request = {
+        "url": "https://welib.gl/search?q=The+Hobbit",
+        "retry": 1,
+        "result_path": str(first),
+        "relay_dir": str(relay_dir),
+        "cookies": {"session": "seed"},
+    }
+    assert internal_bypasser._handle_child_request(json.dumps(request)) == 0
+
+    second = tmp_path / "second.json"
+    request.update(result_path=str(second), url="https://example.com")
+    request.pop("relay_dir")
+    request.pop("cookies")
+    assert internal_bypasser._handle_child_request(json.dumps(request)) == 0
+
+    assert seen == [
+        (InteractionContext(enabled=True, file_relay_dir=relay_dir), {"session": "seed"}),
+        (None, None),
+    ]
+    assert current_interaction() is None
+    assert json.loads(second.read_text(encoding="utf-8"))["ok"] is True
+
+
+def test_prepare_hcaptcha_challenge_scrolls_hides_overlays_and_measures(monkeypatch):
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+
+    seen = []
+    measured = {
+        "left": 12.0,
+        "top": 34.0,
+        "width": 400.0,
+        "height": 600.0,
+        "viewportWidth": 1280,
+        "viewportHeight": 800,
+        "scrollX": 5.0,
+        "scrollY": 6.0,
+        "hidden": 2,
+    }
+
+    class FakePage:
+        async def evaluate(self, expression):
+            seen.append(expression)
+            if expression == internal_bypasser._HCAPTCHA_SCROLL_JS:
+                return True
+            return measured
+
+    async def fake_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(internal_bypasser.asyncio, "sleep", fake_sleep)
+
+    rect = asyncio.run(internal_bypasser._prepare_hcaptcha_challenge(FakePage()))
+
+    assert seen == [
+        internal_bypasser._HCAPTCHA_SCROLL_JS,
+        internal_bypasser._HCAPTCHA_HIDE_AND_RECT_JS,
+    ]
+    assert rect is not None
+    assert rect["left"] == 12.0
+    assert rect["scrollY"] == 6.0
+    hide_script = internal_bypasser._HCAPTCHA_HIDE_AND_RECT_JS
+    for script in (
+        internal_bypasser._HCAPTCHA_VISIBLE_JS,
+        internal_bypasser._HCAPTCHA_SCROLL_JS,
+        hide_script,
+    ):
+        assert 'iframe[title*="hCaptcha challenge"]' in script
+    assert "scrollIntoView" in internal_bypasser._HCAPTCHA_SCROLL_JS
+    assert "scrollIntoView" not in hide_script
+    assert "style.position !== 'fixed'" in hide_script
+    assert "setProperty('display', 'none', 'important')" in hide_script
+
+
+def test_capture_hcaptcha_challenge_image_clips_in_document_coordinates(monkeypatch):
+    import mycdp.page as cdp_page
+
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+
+    rect = {
+        "left": 100.0,
+        "top": 50.0,
+        "width": 400.0,
+        "height": 600.0,
+        "viewportWidth": 1280,
+        "viewportHeight": 800,
+        "scrollX": 20.0,
+        "scrollY": 30.0,
+    }
+    captured = {}
+
+    class FakeViewport:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    def fake_capture(**kwargs):
+        captured.update(kwargs)
+        return ("capture", kwargs)
+
+    class FakePage:
+        async def send(self, command):
+            captured["command"] = command
+            return "QUJD"
+
+    prepared = []
+
+    async def fake_prepare(page):
+        prepared.append(page)
+        return rect
+
+    monkeypatch.setattr(internal_bypasser, "_prepare_hcaptcha_challenge", fake_prepare)
+    monkeypatch.setattr(cdp_page, "Viewport", FakeViewport)
+    monkeypatch.setattr(cdp_page, "capture_screenshot", fake_capture)
+
+    fake_page = FakePage()
+    result = asyncio.run(internal_bypasser._capture_hcaptcha_challenge_image(fake_page))
+    assert prepared == [fake_page]
+
+    assert result == "data:image/png;base64,QUJD"
+    assert captured["format_"] == "png"
+    assert captured["capture_beyond_viewport"] is False
+    assert captured["clip"].kwargs == {"x": 120.0, "y": 80.0, "width": 400.0, "height": 600.0, "scale": 1}
+
+
+def test_click_hcaptcha_challenge_maps_fractions_to_viewport_pixels(monkeypatch):
+    import mycdp.input_ as cdp_input
+
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+
+    rect = {
+        "left": 100.0,
+        "top": 50.0,
+        "width": 400.0,
+        "height": 600.0,
+        "viewportWidth": 1280,
+        "viewportHeight": 800,
+        "scrollX": 0.0,
+        "scrollY": 0.0,
+    }
+    sent = []
+
+    class FakePage:
+        async def bring_to_front(self):
+            return None
+
+        async def send(self, event):
+            sent.append(event)
+
+    prepared = []
+
+    async def fake_prepare(page):
+        prepared.append(page)
+        return rect
+
+    monkeypatch.setattr(internal_bypasser, "_prepare_hcaptcha_challenge", fake_prepare)
+    monkeypatch.setattr(cdp_input, "dispatch_mouse_event", lambda **kwargs: ("mouse", kwargs))
+
+    fake_page = FakePage()
+    assert asyncio.run(internal_bypasser._click_hcaptcha_challenge(fake_page, 0.25, 0.75)) is True
+    assert prepared == [fake_page]
+
+    assert [event[1]["type_"] for event in sent] == [
+        "mouseMoved",
+        "mousePressed",
+        "mouseReleased",
+    ]
+    assert all(event[1]["x"] == 200.0 and event[1]["y"] == 500.0 for event in sent)
+    assert [event[1]["buttons"] for event in sent[1:]] == [1, 0]

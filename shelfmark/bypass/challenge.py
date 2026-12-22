@@ -5,6 +5,8 @@ without importing SeleniumBase: that module is imported lazily precisely because
 browser dependencies are optional, and external-bypasser setups run without them.
 """
 
+from urllib.parse import urlparse
+
 # Matched against lowercased text, so every entry must be lowercase.
 CLOUDFLARE_INDICATORS = [
     "just a moment",
@@ -24,6 +26,15 @@ DDOS_GUARD_INDICATORS = [
 OTHER_CHALLENGE_INDICATORS = [
     "diamwall",
 ]
+
+# A standard hCaptcha checkbox page (used by Welib).  These are matched against
+# title/body text, and against raw HTML by hcaptcha_marker.
+HCAPTCHA_INDICATORS = [
+    "verify you are human by completing the action below",
+    "h-captcha",
+    "hcaptcha",
+]
+_HCAPTCHA_PATH_MARKER = "/verify_captcha"
 
 # Markers that exist only in raw markup: the bypassers scan rendered innerText, where
 # a script src or a <title> never appears. The title match is scoped to the tag on
@@ -45,6 +56,27 @@ _CLOUDFLARE_BEACON_PATH = "/cdn-cgi/challenge-platform/scripts/jsd/"
 # An interstitial is a few KB of markup. Past that it is a real page that happens to
 # mention a marker - a protected site links its own DDoS-Guard endpoints on every page.
 MAX_CHALLENGE_HTML_CHARS = 64 * 1024
+
+
+def hcaptcha_marker(html: str, url: str = "") -> str | None:
+    """Return a marker proving `html`/`url` is an unsolved hCaptcha page, or None.
+
+    Unlike challenge_marker this has no size cap: Welib's rendered hCaptcha page is
+    about 130 KB, mostly the normal site template around the widget.
+    """
+    if url:
+        try:
+            if _HCAPTCHA_PATH_MARKER in urlparse(url).path.lower():
+                return _HCAPTCHA_PATH_MARKER
+        except ValueError:
+            pass
+    if not html:
+        return None
+    lowered = html.lower()
+    for indicator in HCAPTCHA_INDICATORS:
+        if indicator in lowered:
+            return indicator
+    return None
 
 
 def challenge_marker(html: str) -> str | None:

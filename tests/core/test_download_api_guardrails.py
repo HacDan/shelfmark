@@ -81,13 +81,16 @@ class TestReleaseDownloadEndpointGuardrails:
     def test_success_returns_queued_payload_and_forwards_user_context(self, main_module, client):
         captured: dict[str, object] = {}
 
-        def fake_queue_release(release_data, priority, user_id=None, username=None):
+        def fake_queue_release(
+            release_data, priority, user_id=None, username=None, interactive=False
+        ):
             captured.update(
                 {
                     "release_data": release_data,
                     "priority": priority,
                     "user_id": user_id,
                     "username": username,
+                    "interactive": interactive,
                 }
             )
             return True, None
@@ -115,17 +118,21 @@ class TestReleaseDownloadEndpointGuardrails:
         assert captured["priority"] == 3
         assert captured["user_id"] == bob["id"]
         assert captured["username"] == "bob"
+        assert captured["interactive"] is True
 
     def test_missing_content_type_infers_audiobook_from_format(self, main_module, client):
         captured: dict[str, object] = {}
 
-        def fake_queue_release(release_data, priority, user_id=None, username=None):
+        def fake_queue_release(
+            release_data, priority, user_id=None, username=None, interactive=False
+        ):
             captured.update(
                 {
                     "release_data": release_data,
                     "priority": priority,
                     "user_id": user_id,
                     "username": username,
+                    "interactive": interactive,
                 }
             )
             return True, None
@@ -166,13 +173,16 @@ class TestReleaseDownloadEndpointGuardrails:
         admin_user = _create_user(main_module, prefix="admin", role="admin")
         captured: dict[str, object] = {}
 
-        def fake_queue_release(release_data, priority, user_id=None, username=None):
+        def fake_queue_release(
+            release_data, priority, user_id=None, username=None, interactive=False
+        ):
             captured.update(
                 {
                     "release_data": release_data,
                     "priority": priority,
                     "user_id": user_id,
                     "username": username,
+                    "interactive": interactive,
                 }
             )
             return True, None

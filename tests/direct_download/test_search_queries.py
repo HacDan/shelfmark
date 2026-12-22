@@ -19,16 +19,14 @@ def _browse_record(record_id: str, title: str) -> BrowseRecord:
 def _enable_direct_download(monkeypatch):
     from shelfmark.release_sources.direct_download import source as dd
 
-    original_get = config.get
-
-    def _fake_get(key: str, default=None, user_id=None):
-        del user_id
-        if key == "DIRECT_DOWNLOAD_ENABLED":
-            return True
-        return original_get(key, default)
-
-    monkeypatch.setattr(config, "get", _fake_get)
-    monkeypatch.setattr("shelfmark.core.mirrors.has_aa_mirror_configuration", lambda: True)
+    # These cases exercise the shared source loop through the legacy Anna's
+    # Archive provider.  AA is no longer part of provider search, but its
+    # query planner is retained for compatibility tests.
+    monkeypatch.setattr(dd.registry, "get_unavailable_reason", lambda _providers: None)
+    monkeypatch.setattr(
+        dd.registry, "enabled_providers", lambda _providers: (aa.AnnasArchiveProvider(),)
+    )
+    monkeypatch.setattr(aa, "ensure_available", lambda: None)
     return dd
 
 

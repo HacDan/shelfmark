@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from shelfmark.core.config import config
 from shelfmark.release_sources.direct_download.annas_archive import AnnasArchiveProvider
 from shelfmark.release_sources.direct_download.oceanofpdf import OceanofPDFProvider
+from shelfmark.release_sources.direct_download.welib import WelibProvider
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -14,7 +15,9 @@ if TYPE_CHECKING:
     from shelfmark.release_sources.direct_download.common import DirectDownloadProvider
 
 
-PROVIDER_TYPES = (AnnasArchiveProvider, OceanofPDFProvider)
+PROVIDER_TYPES = (WelibProvider, OceanofPDFProvider)
+# Kept out of search, but old queued tasks and old record IDs still resolve here.
+LEGACY_PROVIDER_TYPES = (AnnasArchiveProvider,)
 _AA_MD5_PATTERN = re.compile(r"^[0-9a-f]{32}$", re.IGNORECASE)
 
 
@@ -39,9 +42,8 @@ def get_unavailable_reason(
         return "Direct Download is disabled. Enable the source in Settings."
     if not enabled_providers(providers):
         return (
-            "Direct Download is not configured. Add at least one Anna's Archive or OceanofPDF mirror URL in "
-            "Settings. Z-Library, LibGen and Welib mirrors only download results found through "
-            "Anna's Archive."
+            "Direct Download is not configured. Add at least one Welib or OceanofPDF mirror URL in "
+            "Settings. Welib also needs the WELIB_SESSION cookie in Download Sources."
         )
     return None
 
@@ -53,7 +55,19 @@ def provider_by_id(
     if not provider_id:
         return None
     candidates = providers if providers is not None else create_providers()
-    return next((provider for provider in candidates if provider.id == provider_id), None)
+    provider = next((provider for provider in candidates if provider.id == provider_id), None)
+    if provider is not None:
+        return provider
+    if provider_id == "annas_archive":
+        return next(
+            (
+                provider_type()
+                for provider_type in LEGACY_PROVIDER_TYPES
+                if provider_type.id == provider_id
+            ),
+            None,
+        )
+    return None
 
 
 def provider_for_record(

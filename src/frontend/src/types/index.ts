@@ -554,6 +554,18 @@ export interface ReleasesResponse {
   library_status?: LibraryProviderStatus[];
 }
 
+// Interactive captcha challenge sent by the server over WebSocket
+interface BaseCaptchaChallenge {
+  id: string;
+  host: string;
+  revision: number;
+  expires_in: number;
+}
+
+export interface CaptchaChallenge extends BaseCaptchaChallenge {
+  image: string; // data URL of the challenge screenshot
+}
+
 // Search status update from WebSocket (for ReleaseModal loading state)
 export interface SearchStatusData {
   source: string; // Release source name (e.g., 'irc', 'direct_download')

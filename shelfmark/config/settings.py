@@ -1697,6 +1697,10 @@ def _get_slow_source_options() -> list[dict[str, str | bool | None]]:
         mirror_reason = get_download_source_missing_mirror_reason(source_id)
         if mirror_reason:
             return mirror_reason
+        if source_id == "welib":
+            if not config.get("WELIB_SESSION", ""):
+                return "Set the Welib session cookie (WELIB_SESSION)"
+            return None
         if not bypass_enabled:
             return "Requires Cloudflare bypass"
         return None
@@ -1719,7 +1723,7 @@ def _get_slow_source_options() -> list[dict[str, str | bool | None]]:
         {
             "id": "welib",
             "label": "Welib",
-            "description": "Alternative mirror",
+            "description": "Searches and downloads directly from Welib",
             "isLocked": _get_reason("welib") is not None,
             "disabledReason": _get_reason("welib"),
         },
@@ -1783,6 +1787,15 @@ def download_source_settings() -> list[SettingsField]:
             key="AA_DONATOR_KEY",
             label="Account Donator Key",
             description="Enables fast download access on AA. Get this from your donator account page.",
+        ),
+        PasswordField(
+            key="WELIB_SESSION",
+            label="Welib Session Cookie",
+            description=(
+                "Paste the session cookie value from a Welib browser tab. Shelfmark sends "
+                "this cookie only to the Welib host. Welib needs a mirror URL in Mirrors."
+            ),
+            placeholder="session cookie value",
         ),
         HeadingField(
             key="source_priority_heading",

@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from shelfmark.bypass.captcha_relay import use_interaction
 from shelfmark.config.env import TMP_DIR
 from shelfmark.core.config import config
 from shelfmark.core.logger import setup_logger
@@ -88,6 +89,11 @@ class DirectDownloadHandler(DownloadHandler):
                 source_url=task.source_url,
             )
 
+            if getattr(task, "interactive", False):
+                with use_interaction(user_id=getattr(task, "user_id", None)):
+                    return self._execute_download(
+                        book_info, cancel_flag, progress_callback, status_callback
+                    )
             return self._execute_download(
                 book_info, cancel_flag, progress_callback, status_callback
             )
@@ -165,12 +171,13 @@ class DirectDownloadHandler(DownloadHandler):
             # Return temp path - orchestrator handles post-processing (archive extraction, ingest)
             return str(book_path)
 
-        except Exception:
+        except Exception as exc:
             if cancel_flag.is_set():
                 logger.info("Download cancelled during error handling: %s", book_info.id)
                 status_callback("cancelled", "Cancelled")
             else:
                 logger.exception("Error downloading book")
+                status_callback("error", str(exc))
             return None
 
     def cancel(self, task_id: str) -> bool:

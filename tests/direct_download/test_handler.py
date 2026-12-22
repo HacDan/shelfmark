@@ -247,3 +247,65 @@ def test_a_replaced_attempt_leaves_the_file_the_retry_downloads_to_the_same_path
 
     assert result is None
     assert (tmp_path / "A. Author - Shared Book (2024).epub").exists()
+
+
+def test_direct_download_handler_enables_relay_only_for_interactive_tasks(monkeypatch):
+    from shelfmark.bypass import captcha_relay
+    from shelfmark.release_sources.direct_download import handler as dd
+
+    seen = []
+
+    def fake_execute(_self, _book_info, _cancel_flag, _progress_callback, _status_callback):
+        seen.append(captcha_relay.current_interaction())
+        return "https://example.com/file.epub"
+
+    monkeypatch.setattr(dd.DirectDownloadHandler, "_execute_download", fake_execute)
+    handler = DirectDownloadHandler()
+    fields = {
+        "task_id": "t1",
+        "source": "direct_download",
+        "title": "Book",
+        "format": "epub",
+        "user_id": 7,
+    }
+
+    handler.download(DownloadTask(**fields), Event(), lambda _p: None, lambda _s, _m: None)
+    handler.download(
+        DownloadTask(**fields, interactive=True),
+        Event(),
+        lambda _p: None,
+        lambda _s, _m: None,
+    )
+
+    assert seen[0] is None
+    assert seen[1] is not None
+    assert seen[1].enabled is True
+    assert seen[1].user_id == 7
+
+
+def test_direct_download_handler_reports_provider_error_message(monkeypatch, tmp_path):
+    from shelfmark.release_sources.direct_download import handler as dd
+    from shelfmark.release_sources.direct_download.common import DirectDownloadUnavailableError
+
+    def failing_download_book(*_args, **_kwargs):
+        raise DirectDownloadUnavailableError("Welib CAPTCHA was not solved")
+
+    monkeypatch.setattr(dd, "_download_book", failing_download_book)
+    monkeypatch.setattr(dd, "TMP_DIR", tmp_path)
+    monkeypatch.setattr(
+        config,
+        "get",
+        lambda key, default=None: "rename" if key == "FILE_ORGANIZATION" else default,
+    )
+    statuses = []
+    task = DownloadTask(task_id="t", source="direct_download", title="Book", format="epub")
+
+    result = DirectDownloadHandler().download(
+        task,
+        Event(),
+        lambda _progress: None,
+        lambda status, message: statuses.append((status, message)),
+    )
+
+    assert result is None
+    assert statuses[-1] == ("error", "Welib CAPTCHA was not solved")

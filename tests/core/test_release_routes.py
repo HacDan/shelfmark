@@ -62,8 +62,9 @@ def _download(client, main_module, payload: dict) -> tuple[object, dict]:
     """POST a release to the download route; returns the response and the queued payload."""
     captured: dict = {}
 
-    def fake_queue_release(release_data, priority, user_id=None, username=None):
+    def fake_queue_release(release_data, priority, user_id=None, username=None, interactive=False):
         captured["release_data"] = release_data
+        captured["interactive"] = interactive
         return True, None
 
     with (
@@ -75,6 +76,19 @@ def _download(client, main_module, payload: dict) -> tuple[object, dict]:
 
 
 class TestDownloadContentType:
+    def test_a_user_download_marks_the_task_interactive(self, client, main_module):
+        payload = {
+            "source": "direct_download",
+            "source_id": "welib:abc",
+            "title": "The Hobbit",
+            "format": "epub",
+        }
+
+        resp, captured = _download(client, main_module, payload)
+
+        assert resp.status_code == 200
+        assert captured["interactive"] is True
+
     def test_audiobook_torznab_category_marks_the_release_as_audiobook(self, client, main_module):
         payload = {
             "source": "prowlarr",
@@ -366,6 +380,38 @@ class TestReleaseListing:
         assert resp.status_code == 404
         assert resp.get_json() == {"error": "Book not found in release source"}
 
+    def test_source_record_lookup_runs_with_interactive_relay_for_the_signed_in_user(
+        self, client, main_module
+    ):
+        from shelfmark.bypass import captcha_relay
+
+        user = _login_user(client, main_module)
+        seen = []
+
+        class _RecordingSource(_Source):
+            def get_record(self, record_id, *, fetch_download_count=True):
+                seen.append(captcha_relay.current_interaction())
+                return BrowseRecord(id=record_id, title="Browsed", source="direct_download")
+
+        with (
+            _no_auth(main_module),
+            patch("shelfmark.release_sources.get_source", return_value=_RecordingSource()),
+            patch("shelfmark.release_sources.source_results_are_releases", return_value=True),
+            patch(
+                "shelfmark.release_sources.list_available_sources",
+                return_value=[{"name": "direct_download", "enabled": True}],
+            ),
+        ):
+            resp = client.get(
+                "/api/releases",
+                query_string={"provider": "direct_download", "book_id": "md5-abc"},
+            )
+
+        assert resp.status_code == 200
+        assert seen[0] is not None
+        assert seen[0].enabled is True
+        assert seen[0].user_id == user["id"]
+
     def test_the_response_carries_book_sources_and_search_info(self, client, main_module):
         resp = _list_releases(
             client, main_module, {"provider": "hardcover", "book_id": "42"}, book=_book()
@@ -527,6 +573,30 @@ class TestReleaseSourcesAndRecords:
         assert body["id"] == "a/b/c"
         assert body["title"] == "Browsed"
         assert None not in body.values()
+
+    def test_record_lookup_runs_with_interactive_relay_for_the_signed_in_user(
+        self, client, main_module
+    ):
+        from shelfmark.bypass import captcha_relay
+
+        user = _login_user(client, main_module)
+        seen = []
+
+        class _Records:
+            def get_record(self, record_id):
+                seen.append(captcha_relay.current_interaction())
+                return BrowseRecord(id=record_id, title="Browsed", source="stub")
+
+        with (
+            _no_auth(main_module),
+            patch("shelfmark.release_sources.get_source", return_value=_Records()),
+        ):
+            resp = client.get("/api/release-sources/stub/records/abc")
+
+        assert resp.status_code == 200
+        assert seen[0] is not None
+        assert seen[0].enabled is True
+        assert seen[0].user_id == user["id"]
 
 
 class TestReleaseRoutesNeedLogin:

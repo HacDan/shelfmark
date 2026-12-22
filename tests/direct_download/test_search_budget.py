@@ -19,7 +19,9 @@ from shelfmark.release_sources.direct_download import source as dd
 def _no_ambient_deadline(monkeypatch):
     token = search_deadline._current.set(None)
     monkeypatch.setattr(dd.registry, "get_unavailable_reason", lambda _providers: None)
-    monkeypatch.setattr(dd.registry, "enabled_providers", lambda providers: (providers[0],))
+    monkeypatch.setattr(
+        dd.registry, "enabled_providers", lambda _providers: (aa.AnnasArchiveProvider(),)
+    )
     yield
     search_deadline._current.reset(token)
 

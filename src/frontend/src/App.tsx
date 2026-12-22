@@ -16,6 +16,7 @@ import { RequestConfirmationModal } from './components/RequestConfirmationModal'
 import { ResultsSection } from './components/ResultsSection';
 import { SearchSection } from './components/SearchSection';
 import { SelfSettingsModal, SettingsModal } from './components/settings';
+import { CaptchaChallengeModal } from './components/CaptchaChallengeModal';
 import { ToastContainer } from './components/ToastContainer';
 import { UrlSearchBootstrapMount } from './components/UrlSearchBootstrapMount';
 import { SearchModeProvider } from './contexts/SearchModeContext';
@@ -2861,6 +2862,8 @@ function App() {
       />
 
       <ToastContainer toasts={toasts} />
+
+      <CaptchaChallengeModal />
 
       <SettingsModal
         isOpen={settingsOpen}

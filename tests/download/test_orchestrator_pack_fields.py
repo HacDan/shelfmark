@@ -94,6 +94,33 @@ def test_queue_release_drops_hostile_format(monkeypatch):
     assert task.format is None
 
 
+def test_queue_release_sets_interactive_only_when_requested(monkeypatch):
+    captured: dict[str, DownloadTask] = {}
+
+    def fake_add(task: DownloadTask) -> bool:
+        captured["task"] = task
+        return True
+
+    monkeypatch.setattr(orchestrator.config, "get", lambda _key, default=None, **_kw: default)
+    monkeypatch.setattr(orchestrator, "_source_unavailable_message", lambda _source: None)
+    monkeypatch.setattr(orchestrator.book_queue, "add", fake_add)
+    monkeypatch.setattr(orchestrator, "ws_manager", None)
+    release = {
+        "source": "direct_download",
+        "source_id": "abc",
+        "title": "The Hobbit",
+        "format": "epub",
+    }
+
+    ok, error = orchestrator.queue_release(release, 0)
+    assert ok, error
+    assert captured["task"].interactive is False
+
+    ok, error = orchestrator.queue_release(release, 0, interactive=True)
+    assert ok, error
+    assert captured["task"].interactive is True
+
+
 def test_queue_release_normalises_format(monkeypatch):
     ok, _error, task = _queue(
         monkeypatch,

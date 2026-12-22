@@ -1,5 +1,7 @@
 """Tests for WebSocket room scoping and SID room synchronization."""
 
+from types import SimpleNamespace
+
 from shelfmark.api import websocket as websocket_module
 from shelfmark.api.websocket import WebSocketManager
 
@@ -84,3 +86,68 @@ def test_sync_user_room_tracks_ref_counts_across_multiple_sids(monkeypatch):
     manager.leave_user_room("sid-a")
     manager.leave_user_room("sid-b")
     assert manager._user_rooms == {}
+
+
+def _manager_with_clients(monkeypatch):
+    monkeypatch.setattr(websocket_module, "join_room", lambda *_, **__: None)
+    monkeypatch.setattr(websocket_module, "leave_room", lambda *_, **__: None)
+    sent: list[tuple[str, dict, str | None]] = []
+    fake_socketio = SimpleNamespace(
+        emit=lambda event, payload, to=None: sent.append((event, payload, to))
+    )
+    manager = WebSocketManager()
+    manager._enabled = True
+    manager.socketio = fake_socketio
+    manager.sync_user_room("sid-7a", is_admin=False, db_user_id=7)
+    manager.sync_user_room("sid-7b", is_admin=False, db_user_id=7)
+    manager.sync_user_room("sid-8", is_admin=False, db_user_id=8)
+    manager.sync_user_room("sid-admin", is_admin=True, db_user_id=None)
+    for sid, user_id in (("sid-7a", 7), ("sid-7b", 7), ("sid-8", 8), ("sid-admin", 99)):
+        manager.set_sid_user(sid, user_id)
+    return manager, sent
+
+
+def test_emit_to_user_targets_only_that_users_connections(monkeypatch):
+    manager, sent = _manager_with_clients(monkeypatch)
+
+    manager.emit_to_user("captcha_challenge", {"id": "c1"}, 7)
+
+    assert sent == [
+        ("captcha_challenge", {"id": "c1"}, "sid-7a"),
+        ("captcha_challenge", {"id": "c1"}, "sid-7b"),
+    ]
+
+
+def test_emit_to_user_without_owner_targets_the_admin_room(monkeypatch):
+    manager, sent = _manager_with_clients(monkeypatch)
+
+    manager.emit_to_user("captcha_challenge", {"id": "c1"}, None)
+
+    assert sent == [("captcha_challenge", {"id": "c1"}, "admins")]
+
+
+def test_emit_to_user_falls_back_to_the_room_when_no_sid_is_tracked(monkeypatch):
+    manager, sent = _manager_with_clients(monkeypatch)
+
+    manager.emit_to_user("captcha_closed", {"id": "c1"}, 8)
+    # sid-8 is tracked, so the event must go to the SID only.
+    assert sent == [("captcha_closed", {"id": "c1"}, "sid-8")]
+
+    sent.clear()
+    manager.leave_user_room("sid-8")
+    manager.sync_user_room("sid-5", is_admin=False, db_user_id=5)
+    manager.emit_to_user("captcha_closed", {"id": "c2"}, 5)
+    assert sent == [("captcha_closed", {"id": "c2"}, "user_5")]
+
+
+def test_client_count_for_user_counts_own_connections_and_admins_room(monkeypatch):
+    manager, _sent = _manager_with_clients(monkeypatch)
+
+    assert manager.client_count_for_user(7) == 2
+    assert manager.client_count_for_user(8) == 1
+    assert manager.client_count_for_user(99) == 1
+    assert manager.client_count_for_user(None) == 1
+    assert manager.client_count_for_user(1234) == 0
+
+    manager.leave_user_room("sid-7a")
+    assert manager.client_count_for_user(7) == 1

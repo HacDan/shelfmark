@@ -62,6 +62,7 @@ const API = {
   activityDismiss: `${API_BASE}/activity/dismiss`,
   activityDismissMany: `${API_BASE}/activity/dismiss-many`,
   activityHistory: `${API_BASE}/activity/history`,
+  captchaChallenges: `${API_BASE}/captcha/challenges`,
 };
 
 // Custom error class for authentication failures
@@ -645,6 +646,27 @@ export const cancelDownload = async (id: string): Promise<void> => {
 
 export const retryDownload = async (id: string): Promise<void> => {
   await fetchJSON(`${API.retryDownload}/${encodeURIComponent(id)}/retry`, { method: 'POST' });
+};
+
+export const sendCaptchaClick = async (
+  challengeId: string,
+  x: number,
+  y: number,
+): Promise<void> => {
+  await fetchJSON<{ status: string }>(
+    `${API.captchaChallenges}/${encodeURIComponent(challengeId)}/click`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ x, y }),
+    },
+  );
+};
+
+export const cancelCaptchaChallenge = async (challengeId: string): Promise<void> => {
+  await fetchJSON<{ status: string }>(
+    `${API.captchaChallenges}/${encodeURIComponent(challengeId)}/cancel`,
+    { method: 'POST' },
+  );
 };
 
 export const getConfig = async (): Promise<AppConfig> => {

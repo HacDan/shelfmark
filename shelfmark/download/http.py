@@ -136,16 +136,24 @@ def _is_cf_bypass_enabled() -> bool:
     return coerce_bool(app_config.get("USE_CF_BYPASS", True))
 
 
-def _bypass_grace_seconds() -> float:
+def is_cf_bypass_enabled() -> bool:
+    """Public check for providers that decide whether to hand a challenge to the bypasser."""
+    return _is_cf_bypass_enabled()
+
+
+def _bypass_grace_seconds(*, force_internal: bool = False) -> float:
     """How long a bypass may block before stall detection should give up on it.
 
     Each bypasser knows its own retry/timeout budget, so ask the active one rather than
     duplicating the arithmetic here. The slack keeps the bypasser's own deadline expiring
     first, so the user sees its real error instead of a generic "Download stalled".
     """
-    bypasser = (
-        _get_external_bypasser() if _is_using_external_bypasser() else _get_internal_bypasser()
-    )
+    if force_internal:
+        bypasser = _get_internal_bypasser()
+    else:
+        bypasser = (
+            _get_external_bypasser() if _is_using_external_bypasser() else _get_internal_bypasser()
+        )
     return bypasser.max_duration_seconds() + _BYPASS_GRACE_SLACK_SECONDS
 
 
@@ -153,11 +161,44 @@ def get_bypassed_page(
     url: str,
     selector: network.AAMirrorSelector | None = None,
     cancel_flag: Event | None = None,
+    *,
+    cookies: dict[str, str] | None = None,
+    status_callback: Callable[[str, str | None], None] | None = None,
+    force_internal: bool = False,
 ) -> str | None:
-    """Fetch a bypassed page using the active bypasser implementation."""
-    if _is_using_external_bypasser():
-        return _get_external_bypasser().get_bypassed_page(url, selector, cancel_flag)
-    return _get_internal_bypasser().get_bypassed_page(url, selector, cancel_flag)
+    """Fetch a bypassed page using the active bypasser implementation.
+
+    ``cookies`` seeds the solver browser with an existing site session (Welib's
+    session cookie).  ``status_callback`` lets a provider use the same status and
+    activity-grace handling as html_get_page().  ``force_internal`` picks the
+    in-process/helper bypasser even when an external solver is configured, so a
+    captcha the user must solve in the UI can never be handed to that solver.
+    """
+    grace_started = False
+    if status_callback is not None:
+        try:
+            status_callback("resolving", "Bypassing protection...")
+        except _STATUS_CALLBACK_ERRORS:
+            logger.debug("Bypass status callback failed", exc_info=True)
+        grace_seconds = (
+            _bypass_grace_seconds(force_internal=True)
+            if force_internal
+            else _bypass_grace_seconds()
+        )
+        request_activity_grace(status_callback, grace_seconds)
+        grace_started = True
+    try:
+        bypasser = (
+            _get_internal_bypasser()
+            if force_internal or not _is_using_external_bypasser()
+            else _get_external_bypasser()
+        )
+        if cookies is None:
+            return bypasser.get_bypassed_page(url, selector, cancel_flag)
+        return bypasser.get_bypassed_page(url, selector, cancel_flag, cookies=cookies)
+    finally:
+        if grace_started:
+            release_activity_grace(status_callback)
 
 
 def get_cf_cookies_for_domain(domain: str) -> dict[str, str]:
@@ -889,6 +930,7 @@ def download_url(
     status_callback: Callable[[str, str | None], None] | None = None,
     referer: str | None = None,
     spool_to_disk: Literal[False] = False,
+    use_cf_cookies: bool = True,
 ) -> BytesIO | None: ...
 
 
@@ -903,6 +945,7 @@ def download_url(
     referer: str | None = None,
     *,
     spool_to_disk: Literal[True],
+    use_cf_cookies: bool = True,
 ) -> SpooledTemporaryFile[bytes] | None: ...
 
 
@@ -916,6 +959,7 @@ def download_url(
     status_callback: Callable[[str, str | None], None] | None,
     referer: str | None,
     spool_to_disk: Literal[True],
+    use_cf_cookies: bool = True,
 ) -> SpooledTemporaryFile[bytes] | None: ...
 
 
@@ -928,6 +972,7 @@ def download_url(
     status_callback: Callable[[str, str | None], None] | None = None,
     referer: str | None = None,
     spool_to_disk: bool = False,
+    use_cf_cookies: bool = True,
 ) -> BytesIO | SpooledTemporaryFile[bytes] | None:
     """Download content from URL with automatic retry and resume support.
 
@@ -973,7 +1018,7 @@ def download_url(
 
                 logger.info("Downloading (attempt %s/%s)", attempt + 1, MAX_DOWNLOAD_RETRIES)
                 # Try with CF cookies/UA if available
-                cookies = _apply_cf_bypass(current_url, headers)
+                cookies = _apply_cf_bypass(current_url, headers) if use_cf_cookies else {}
                 response = network.get_public_session().get(
                     current_url,
                     stream=True,
@@ -1068,6 +1113,7 @@ def download_url(
                         progress_callback,
                         cancel_flag,
                         headers,
+                        use_cf_cookies=use_cf_cookies,
                     )
                     if resumed:
                         returned = True
@@ -1126,6 +1172,8 @@ def _try_resume(
     progress_callback: Callable[[float], None] | None,
     cancel_flag: Event | None,
     base_headers: dict | None = None,
+    *,
+    use_cf_cookies: bool = True,
 ) -> BytesIO | SpooledTemporaryFile[bytes] | None:
     """Try to resume an interrupted download."""
     for attempt in range(MAX_RESUME_ATTEMPTS):
@@ -1144,7 +1192,7 @@ def _try_resume(
                 **(base_headers or DOWNLOAD_HEADERS),
                 "Range": f"bytes={start_byte}-",
             }
-            cookies = _apply_cf_bypass(url, resume_headers)
+            cookies = _apply_cf_bypass(url, resume_headers) if use_cf_cookies else {}
             response = network.get_public_session().get(
                 url,
                 stream=True,

@@ -70,6 +70,17 @@ def register_socket_handlers(
         ws_manager.join_user_room(sid, is_admin=is_admin, db_user_id=db_user_id)
         ws_manager.set_sid_user(sid, get_session_db_user_id(session))
 
+        # Replay an interactive captcha challenge that opened while this window was away.
+        try:
+            from shelfmark.bypass.captcha_relay import manager as captcha_manager
+
+            for challenge in captcha_manager.pending_for(
+                actor_user_id=get_session_db_user_id(session), is_admin=is_admin
+            ):
+                emit("captcha_challenge", challenge)
+        except _OPERATIONAL_ERRORS:
+            logger.exception("Error replaying captcha challenges to the new connection")
+
         # Send initial status to the newly connected client (filtered)
         try:
             if not can_access_status:

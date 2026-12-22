@@ -24,12 +24,25 @@ from urllib.parse import urlparse
 
 import requests
 
-from shelfmark.bypass import BypassCancelledError, PageLoadError
+from shelfmark.bypass import BypassCancelledError, ChallengeNotSolvedError, PageLoadError
 from shelfmark.bypass.browser_relay import BrowserRelay
+from shelfmark.bypass.captcha_relay import (
+    CAPTCHA_NO_CLIENT_MESSAGE,
+    CAPTCHA_RELAY_TIMEOUT_SECONDS,
+    ClientWait,
+    FileChallengeChannel,
+    FileRelayParent,
+    InteractionContext,
+    LocalChallengeChannel,
+    current_interaction,
+    use_interaction_context,
+)
+from shelfmark.bypass.captcha_relay import manager as captcha_manager
 from shelfmark.bypass.challenge import (
     CLOUDFLARE_INDICATORS,
     DDOS_GUARD_INDICATORS,
     OTHER_CHALLENGE_INDICATORS,
+    hcaptcha_marker,
 )
 from shelfmark.bypass.cookie_store import (
     clear_cf_cookies,
@@ -487,9 +500,32 @@ def _has_cloudflare_patterns(body: str, url: str) -> bool:
     return "cf-" in body or "cloudflare" in url.lower() or "/cdn-cgi/" in url
 
 
+def _is_hcaptcha_content(title: str, body: str, current_url: str) -> bool:
+    """Whether a page snapshot is an unsolved hCaptcha page."""
+    return hcaptcha_marker(f"{title}\n{body}", current_url) is not None
+
+
+async def _has_hcaptcha_widget(page: Any) -> bool:
+    """Whether the page DOM contains a standard hCaptcha widget or frame."""
+    try:
+        found = await page.evaluate(
+            "!!document.querySelector('.h-captcha, iframe[data-hcaptcha-widget-id], "
+            "iframe[title*=\"hCaptcha\"]')"
+        )
+    except _CDP_OPERATION_ERRORS:
+        return False
+    return found is True
+
+
 async def _detect_challenge_type(page: Any) -> str:
-    """Detect challenge type: 'cloudflare', 'ddos_guard', 'other', or 'none'."""
+    """Detect challenge type: 'hcaptcha', 'cloudflare', 'ddos_guard', 'other', or 'none'."""
     title, body, current_url = await _get_page_info(page)
+
+    # hCaptcha must be checked before Cloudflare: its page title also contains
+    # Cloudflare's generic "verify you are human" wording.
+    if _is_hcaptcha_content(title, body, current_url) or await _has_hcaptcha_widget(page):
+        logger.debug("hCaptcha indicator found")
+        return "hcaptcha"
 
     # DDOS-Guard indicators
     if found := _check_indicators(title, body, DDOS_GUARD_INDICATORS):
@@ -515,6 +551,9 @@ async def _detect_challenge_type(page: Any) -> str:
 async def _is_bypassed(page: Any, *, escape_emojis: bool = True) -> bool:
     """Check if the protection has been bypassed."""
     title, body, current_url = await _get_page_info(page)
+    if _is_hcaptcha_content(title, body, current_url) or await _has_hcaptcha_widget(page):
+        logger.debug("hCaptcha challenge is still present")
+        return False
     return _is_bypassed_content(title, body, current_url, escape_emojis=escape_emojis)
 
 
@@ -523,6 +562,9 @@ def _is_bypassed_content(
 ) -> bool:
     """Apply the same protection checks to one consistent page snapshot."""
     if current_url.startswith(_CHROME_ERROR_SCHEME):
+        return False
+
+    if _is_hcaptcha_content(title, body, current_url):
         return False
 
     title, body = title.lower(), body.lower()
@@ -645,6 +687,376 @@ CDP_GUI_CLICK_SELECTORS = [
 ]
 
 
+HCAPTCHA_CLICK_SELECTORS = (
+    "iframe[data-hcaptcha-widget-id]",
+    'iframe[title*="hCaptcha"]',
+)
+# The standard hCaptcha checkbox sits at this offset inside its 302x76 iframe.
+HCAPTCHA_CHECKBOX_OFFSET = (30, 36)
+_HCAPTCHA_SOLVE_WAIT_SECONDS = 30.0
+_HCAPTCHA_SOLVE_POLL_SECONDS = 1.0
+_HCAPTCHA_RELAY_POLL_SECONDS = 0.1
+_HCAPTCHA_CLICK_SETTLE_SECONDS = 0.5
+_HCAPTCHA_CHALLENGE_FRAME_SELECTOR = 'iframe[title*="hCaptcha challenge"]'
+_HCAPTCHA_CHALLENGE_MIN_PIXELS = 100
+
+
+def _hcaptcha_frame_js(action: str, *, min_pixels: int = 0) -> str:
+    """JS that finds the first visible challenge frame and runs ``action`` on it.
+
+    ``action`` can use ``frame`` (the iframe) and ``rect`` (its current bounds).
+    ``min_pixels`` filters out tiny iframes; zero detects any visible frame.
+    """
+    size_check = (
+        f"r.width >= {min_pixels} && r.height >= {min_pixels}"
+        if min_pixels
+        else "r.width > 0 && r.height > 0"
+    )
+    return (
+        "(() => {"
+        " const frame = Array.from("
+        f"document.querySelectorAll('{_HCAPTCHA_CHALLENGE_FRAME_SELECTOR}')"
+        ").find((candidate) => {"
+        "  const r = candidate.getBoundingClientRect();"
+        f"  return {size_check} && r.bottom > 0 && r.right > 0"
+        "    && r.top < window.innerHeight && r.left < window.innerWidth;"
+        " });"
+        " if (!frame) return null;"
+        " const rect = frame.getBoundingClientRect();"
+        f" {action}"
+        "})()"
+    )
+
+
+_HCAPTCHA_VISIBLE_JS = _hcaptcha_frame_js("return true;")
+_HCAPTCHA_SCROLL_JS = _hcaptcha_frame_js(
+    "frame.scrollIntoView({block: 'center', inline: 'center'}); return true;",
+    min_pixels=_HCAPTCHA_CHALLENGE_MIN_PIXELS,
+)
+_HCAPTCHA_HIDE_AND_RECT_JS = _hcaptcha_frame_js(
+    " let hidden = 0;"
+    " for (const el of document.querySelectorAll('body *')) {"
+    "  if (el === frame || frame.contains(el) || el.contains(frame)) continue;"
+    "  const style = getComputedStyle(el);"
+    "  if (style.position !== 'fixed' && style.position !== 'sticky') continue;"
+    "  if (style.display === 'none' || style.visibility === 'hidden') continue;"
+    "  const z = parseInt(style.zIndex, 10);"
+    "  if (!Number.isFinite(z) || z < 10) continue;"
+    "  const r = el.getBoundingClientRect();"
+    "  if (r.width <= 0 || r.height <= 0) continue;"
+    "  if (r.left >= rect.right || r.right <= rect.left"
+    "      || r.top >= rect.bottom || r.bottom <= rect.top) continue;"
+    "  el.style.setProperty('display', 'none', 'important');"
+    "  hidden += 1;"
+    " }"
+    " const box = frame.getBoundingClientRect();"
+    " return {left: box.left, top: box.top, width: box.width, height: box.height,"
+    "         viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,"
+    "         scrollX: window.scrollX, scrollY: window.scrollY, hidden};",
+    min_pixels=_HCAPTCHA_CHALLENGE_MIN_PIXELS,
+)
+
+
+async def _has_visible_hcaptcha_challenge(page: Any) -> bool:
+    """Whether hCaptcha opened its image-puzzle frame on the page."""
+    try:
+        visible = await page.evaluate(_HCAPTCHA_VISIBLE_JS)
+    except _CDP_OPERATION_ERRORS:
+        return False
+    return visible is True
+
+
+async def _wait_for_hcaptcha_solve(page: Any) -> bool:
+    """Wait for the form submit and target-page navigation to finish."""
+    deadline = time.monotonic() + _HCAPTCHA_SOLVE_WAIT_SECONDS
+    while True:
+        if await _is_bypassed(page):
+            return True
+        if await _has_visible_hcaptcha_challenge(page):
+            logger.debug("hCaptcha opened an image challenge")
+            return False
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(_HCAPTCHA_SOLVE_POLL_SECONDS)
+
+
+async def _click_hcaptcha_checkbox(page: Any) -> bool:
+    """Click the hCaptcha checkbox and wait for the page to leave the challenge."""
+    for selector in HCAPTCHA_CLICK_SELECTORS:
+        try:
+            if not await page.is_element_visible(selector):
+                continue
+        except _CDP_OPERATION_ERRORS as e:
+            logger.debug("hCaptcha lookup on '%s' failed: %s", selector, e)
+            continue
+
+        logger.debug("CDP click_with_offset hCaptcha: %s", selector)
+        with suppress(*_CDP_OPERATION_ERRORS):
+            await page.bring_to_front()
+        try:
+            await page.click_with_offset(
+                selector,
+                *HCAPTCHA_CHECKBOX_OFFSET,
+                center=False,
+            )
+        except _CDP_OPERATION_ERRORS as e:
+            logger.debug("hCaptcha click on '%s' failed: %s", selector, e)
+            continue
+
+        return bool(await _wait_for_hcaptcha_solve(page))
+    return False
+
+
+async def _prepare_hcaptcha_challenge(page: Any) -> dict[str, float] | None:
+    """Scroll the challenge frame into view, hide overlapping banners, and measure it.
+
+    Returns the frame bounds in viewport pixels, or None when no challenge frame is
+    visible.
+    """
+    try:
+        await page.evaluate(_HCAPTCHA_SCROLL_JS)
+        await asyncio.sleep(0.15)
+        value = await page.evaluate(_HCAPTCHA_HIDE_AND_RECT_JS)
+    except _CDP_OPERATION_ERRORS as e:
+        logger.debug("hCaptcha challenge bounds lookup failed: %s", e)
+        return None
+    if isinstance(value, str):
+        with suppress(ValueError):
+            value = json.loads(value)
+    if not isinstance(value, dict):
+        return None
+    hidden = value.get("hidden")
+    if isinstance(hidden, int) and hidden > 0:
+        logger.debug("Hid %s overlay(s) that covered the hCaptcha challenge", hidden)
+    try:
+        rect = {
+            key: float(value[key])
+            for key in (
+                "left",
+                "top",
+                "width",
+                "height",
+                "viewportWidth",
+                "viewportHeight",
+                "scrollX",
+                "scrollY",
+            )
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
+    if (
+        rect["width"] < _HCAPTCHA_CHALLENGE_MIN_PIXELS
+        or rect["height"] < _HCAPTCHA_CHALLENGE_MIN_PIXELS
+    ):
+        return None
+    return rect
+
+
+async def _capture_hcaptcha_challenge_image(page: Any) -> str | None:
+    """PNG data URL of the visible challenge frame, or None when it cannot be captured."""
+    rect = await _prepare_hcaptcha_challenge(page)
+    if rect is None:
+        return None
+    left = max(0.0, rect["left"])
+    top = max(0.0, rect["top"])
+    right = min(rect["viewportWidth"], rect["left"] + rect["width"])
+    bottom = min(rect["viewportHeight"], rect["top"] + rect["height"])
+    width = right - left
+    height = bottom - top
+    if width < 1 or height < 1:
+        return None
+    # Page.captureScreenshot clips in document coordinates in Chromium, so shift the
+    # viewport-relative rectangle by the current scroll offset.
+    clip_x = left + rect["scrollX"]
+    clip_y = top + rect["scrollY"]
+    try:
+        import mycdp as cdp
+
+        data = await page.send(
+            cdp.page.capture_screenshot(
+                format_="png",
+                clip=cdp.page.Viewport(x=clip_x, y=clip_y, width=width, height=height, scale=1),
+                capture_beyond_viewport=False,
+            )
+        )
+    except (*_CDP_OPERATION_ERRORS, ImportError) as e:
+        logger.debug("hCaptcha challenge screenshot failed: %s", e)
+        return None
+    if not isinstance(data, str) or not data:
+        return None
+    return f"data:image/png;base64,{data}"
+
+
+async def _click_hcaptcha_challenge(page: Any, x_fraction: float, y_fraction: float) -> bool:
+    """Click inside the visible challenge frame at normalized coordinates."""
+    rect = await _prepare_hcaptcha_challenge(page)
+    if rect is None:
+        return False
+    x = rect["left"] + max(1.0, min(rect["width"] - 1.0, x_fraction * rect["width"]))
+    y = rect["top"] + max(1.0, min(rect["height"] - 1.0, y_fraction * rect["height"]))
+    try:
+        from mycdp import input_ as cdp_input
+
+        with suppress(*_CDP_OPERATION_ERRORS):
+            await page.bring_to_front()
+        await page.send(cdp_input.dispatch_mouse_event(type_="mouseMoved", x=x, y=y))
+        await page.send(
+            cdp_input.dispatch_mouse_event(
+                type_="mousePressed",
+                x=x,
+                y=y,
+                button=cdp_input.MouseButton.LEFT,
+                buttons=1,
+                click_count=1,
+            )
+        )
+        await page.send(
+            cdp_input.dispatch_mouse_event(
+                type_="mouseReleased",
+                x=x,
+                y=y,
+                button=cdp_input.MouseButton.LEFT,
+                buttons=0,
+                click_count=1,
+            )
+        )
+    except (*_CDP_OPERATION_ERRORS, ImportError) as e:
+        logger.debug("Relayed hCaptcha click failed: %s", e)
+        return False
+    return True
+
+
+def _coerce_unit_fraction(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not 0.0 <= number <= 1.0:
+        return None
+    return number
+
+
+async def _hcaptcha_challenge_host(page: Any) -> str:
+    try:
+        current_url = await page.get_current_url()
+    except _CDP_OPERATION_ERRORS:
+        return "the site"
+    host = urlparse(str(current_url or "")).hostname
+    return host or "the site"
+
+
+def _relay_channel_for(
+    interaction: InteractionContext | None,
+) -> LocalChallengeChannel | FileChallengeChannel | None:
+    if interaction is None or not interaction.enabled:
+        return None
+    if interaction.file_relay_dir is not None:
+        return FileChallengeChannel(interaction.file_relay_dir)
+    return LocalChallengeChannel(owner_user_id=interaction.user_id)
+
+
+async def _solve_hcaptcha_interactive(
+    page: Any,
+    host: str,
+    cancel_flag: Event | None,
+    interaction: InteractionContext | None,
+) -> bool:
+    """Show the hCaptcha puzzle in the Shelfmark UI and relay the user's clicks."""
+    channel = _relay_channel_for(interaction)
+    if channel is None:
+        return False
+    owner_user_id = interaction.user_id if interaction is not None else None
+    # Only the in-process bypass can see Socket.IO clients. The helper subprocess has no
+    # web server; FileRelayParent in the parent process owns the no-window check there.
+    client_wait = (
+        ClientWait(lambda: captcha_manager.has_clients(owner_user_id))
+        if interaction is not None and interaction.file_relay_dir is None
+        else None
+    )
+    deadline = time.monotonic() + CAPTCHA_RELAY_TIMEOUT_SECONDS
+    opened = False
+    reason = "closed"
+    needs_capture = False
+    try:
+        image = await _capture_hcaptcha_challenge_image(page)
+        if image is None:
+            logger.warning("Could not capture the hCaptcha image challenge for the relay")
+            return False
+        channel.open(host=host, image=image)
+        opened = True
+        logger.info("Interactive hCaptcha challenge opened for %s", host)
+        while time.monotonic() < deadline:
+            _check_cancellation(
+                cancel_flag, "Bypass cancelled while waiting for the hCaptcha challenge"
+            )
+            if await _is_bypassed(page):
+                reason = "solved"
+                logger.info("Interactive hCaptcha challenge solved for %s", host)
+                return True
+            if needs_capture and await _has_visible_hcaptcha_challenge(page):
+                image = await _capture_hcaptcha_challenge_image(page)
+                if image:
+                    channel.update(image)
+                    needs_capture = False
+            if client_wait is not None and client_wait.expired():
+                reason = "unavailable"
+                logger.warning(CAPTCHA_NO_CLIENT_MESSAGE)
+                raise ChallengeNotSolvedError(CAPTCHA_NO_CLIENT_MESSAGE)
+            command = channel.poll_command()
+            if command is None:
+                await asyncio.sleep(_HCAPTCHA_RELAY_POLL_SECONDS)
+                continue
+            command_type = command.get("type")
+            if command_type == "cancel":
+                reason = "cancelled"
+                msg = "hCaptcha image challenge was cancelled"
+                logger.info(msg)
+                raise ChallengeNotSolvedError(msg)
+            if command_type == "abort":
+                reason = "unavailable"
+                msg = command.get("message")
+                if not isinstance(msg, str) or not msg:
+                    msg = "hCaptcha image challenge was aborted"
+                logger.warning(msg)
+                raise ChallengeNotSolvedError(msg)
+            if command_type != "click":
+                continue
+            x_fraction = _coerce_unit_fraction(command.get("x"))
+            y_fraction = _coerce_unit_fraction(command.get("y"))
+            if x_fraction is None or y_fraction is None:
+                continue
+            if not await _click_hcaptcha_challenge(page, x_fraction, y_fraction):
+                continue
+            logger.debug(
+                "Relayed hCaptcha click to %s at (%.3f, %.3f)", host, x_fraction, y_fraction
+            )
+            await asyncio.sleep(_HCAPTCHA_CLICK_SETTLE_SECONDS)
+            if await _is_bypassed(page):
+                reason = "solved"
+                logger.info("Interactive hCaptcha challenge solved for %s", host)
+                return True
+            if await _has_visible_hcaptcha_challenge(page):
+                image = await _capture_hcaptcha_challenge_image(page)
+                if image:
+                    channel.update(image)
+                    needs_capture = False
+                else:
+                    needs_capture = True
+            else:
+                # hCaptcha may be checking the token before it opens the next puzzle.
+                needs_capture = True
+        reason = "timeout"
+        msg = "hCaptcha image challenge was not solved in time"
+        logger.warning(msg)
+        raise ChallengeNotSolvedError(msg)
+    except BypassCancelledError:
+        reason = "cancelled"
+        raise
+    finally:
+        if opened:
+            with suppress(Exception):
+                channel.close(reason)
+
+
 async def _bypass_method_cdp_gui_click(page: Any) -> bool:
     """CDP Mode with gui_click-style behavior."""
     try:
@@ -659,6 +1071,13 @@ async def _bypass_method_cdp_gui_click(page: Any) -> bool:
                 return True
         except _CDP_OPERATION_ERRORS as e:
             logger.debug("solve_captcha() failed: %s", e)
+
+        if await _click_hcaptcha_checkbox(page):
+            return True
+
+        # The image puzzle is handled after the method returns, by the interactive relay.
+        if await _has_visible_hcaptcha_challenge(page):
+            return False
 
         for selector in CDP_GUI_CLICK_SELECTORS:
             try:
@@ -738,7 +1157,11 @@ async def _wait_for_passive_solve(page: Any, cancel_flag: Event | None = None) -
 
 
 async def _bypass(
-    page: Any, max_retries: int | None = None, cancel_flag: Event | None = None
+    page: Any,
+    max_retries: int | None = None,
+    cancel_flag: Event | None = None,
+    *,
+    interaction: InteractionContext | None = None,
 ) -> bool:
     """Attempt to bypass Cloudflare/DDOS-Guard protection using multiple methods."""
     max_retries = max_retries if max_retries is not None else _BYPASS_METHOD_ATTEMPTS
@@ -767,7 +1190,7 @@ async def _bypass(
         # to them meant the one thing that actually solves this challenge was the one
         # thing never tried. Costs one 15s window per solve against a minutes-long budget,
         # and a challenge that needs interaction simply falls through to the methods.
-        if try_count == 0 and challenge_type != "none":
+        if try_count == 0 and challenge_type not in ("none", "hcaptcha"):
             if await _wait_for_passive_solve(page, cancel_flag):
                 logger.info("Bypass successful: %s challenge cleared itself", challenge_type)
                 return True
@@ -824,6 +1247,17 @@ async def _bypass(
             logger.warning("Exception in %s: %s", method.__name__, e)
 
         logger.info("Bypass method %s failed.", method.__name__)
+        if await _has_visible_hcaptcha_challenge(page):
+            if interaction is not None and interaction.enabled:
+                host = await _hcaptcha_challenge_host(page)
+                if await _solve_hcaptcha_interactive(page, host, cancel_flag, interaction):
+                    logger.info("Bypass successful: interactive hCaptcha solved")
+                    return True
+            msg = (
+                "hCaptcha opened an image challenge that the bypasser cannot solve automatically"
+            )
+            logger.warning(msg)
+            raise ChallengeNotSolvedError(msg)
 
     logger.warning("Exceeded maximum retries. Bypass failed.")
     return False
@@ -1006,11 +1440,53 @@ async def _check_page_loaded(page: Any, url: str) -> None:
     raise PageLoadError(msg)
 
 
-async def _get(url: str, driver: Any, cancel_flag: Event | None = None) -> str:
+async def _set_initial_cookies(driver: Any, url: str, cookies: dict[str, str]) -> None:
+    """Seed the solver browser with an existing site session before navigation."""
+    if not cookies:
+        return
+    try:
+        from mycdp import network as cdp_network
+    except ImportError as exc:
+        logger.debug("Could not import CDP CookieParam: %s", exc)
+        return
+    parsed = urlparse(url)
+    origin = f"{parsed.scheme}://{parsed.netloc}/"
+    params = [
+        cdp_network.CookieParam(
+            name=str(name),
+            value=str(value),
+            url=origin,
+            path="/",
+            secure=parsed.scheme == "https",
+            http_only=True,
+        )
+        for name, value in cookies.items()
+        if isinstance(name, str) and name and isinstance(value, str) and value
+    ]
+    if not params:
+        return
+    try:
+        await driver.cookies.set_all(params)
+        logger.debug("Seeded browser with %s cookie(s) for %s", len(params), parsed.hostname)
+    except _CDP_OPERATION_ERRORS as e:
+        logger.debug("Could not seed browser cookies for %s: %s", parsed.hostname, e)
+
+
+async def _get(
+    url: str,
+    driver: Any,
+    cancel_flag: Event | None = None,
+    *,
+    cookies: dict[str, str] | None = None,
+    interaction: InteractionContext | None = None,
+) -> str:
     """Fetch URL with Cloudflare bypass using a CDP browser."""
     _check_cancellation(cancel_flag, "Bypass cancelled before starting")
 
     logger.debug("CDP_GET: %s", url)
+
+    if cookies:
+        await _set_initial_cookies(driver, url, cookies)
 
     logger.debug("Opening URL with SeleniumBase CDP...")
     page = await driver.get(url)
@@ -1030,7 +1506,7 @@ async def _get(url: str, driver: Any, cancel_flag: Event | None = None) -> str:
 
     logger.debug("Starting bypass process...")
     html = ""
-    bypassed = await _bypass(page, cancel_flag=cancel_flag)
+    bypassed = await _bypass(page, cancel_flag=cancel_flag, interaction=interaction)
     if bypassed:
         html = await _read_page_source(page)
         html = await _wait_for_aa_download_page(page, url, html, cancel_flag)
@@ -1054,8 +1530,15 @@ async def _get(url: str, driver: Any, cancel_flag: Event | None = None) -> str:
     return ""
 
 
-def _run_bypass_in_current_process(url: str, retry: int, cancel_flag: Event | None = None) -> str:
+def _run_bypass_in_current_process(
+    url: str,
+    retry: int,
+    cancel_flag: Event | None = None,
+    *,
+    cookies: dict[str, str] | None = None,
+) -> str:
     """Run the CDP bypass in the current process."""
+    interaction = current_interaction()
     timeout = (
         _CHILD_BYPASS_TIMEOUT_SECONDS
         if os.environ.get(_BYPASS_CHILD_ENV) == "1"
@@ -1086,7 +1569,18 @@ def _run_bypass_in_current_process(url: str, retry: int, cancel_flag: Event | No
                     break
 
                 try:
-                    result = await _get(url, driver, cancel_flag)
+                    if cookies:
+                        result = await _get(
+                            url,
+                            driver,
+                            cancel_flag,
+                            cookies=cookies,
+                            interaction=interaction,
+                        )
+                    else:
+                        result = await _get(
+                            url, driver, cancel_flag, interaction=interaction
+                        )
                     if result:
                         return result
                 except BypassCancelledError, WaitingRoomTimeoutError:
@@ -1303,11 +1797,13 @@ class _BypassHelper:
         payload: dict[str, Any],
         timeout: float,
         cancel_flag: Event | None,
+        *,
+        relay: FileRelayParent | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             self._cancel_idle_timer()
             try:
-                return self._exchange(payload, timeout, cancel_flag)
+                return self._exchange(payload, timeout, cancel_flag, relay=relay)
             finally:
                 self._last_used = time.monotonic()
                 self._arm_idle_timer()
@@ -1317,6 +1813,8 @@ class _BypassHelper:
         payload: dict[str, Any],
         timeout: float,
         cancel_flag: Event | None,
+        *,
+        relay: FileRelayParent | None = None,
     ) -> dict[str, Any]:
         request_line = json.dumps(payload) + "\n"
         proc = self._ensure_running()
@@ -1331,7 +1829,9 @@ class _BypassHelper:
             proc = self._ensure_running()
             self._write(proc, request_line)
 
-        return self._await_result(proc, Path(str(payload["result_path"])), timeout, cancel_flag)
+        return self._await_result(
+            proc, Path(str(payload["result_path"])), timeout, cancel_flag, relay=relay
+        )
 
     def _write(self, proc: subprocess.Popen[str], request_line: str) -> None:
         if proc.stdin is None:
@@ -1346,10 +1846,14 @@ class _BypassHelper:
         result_path: Path,
         timeout: float,
         cancel_flag: Event | None,
+        *,
+        relay: FileRelayParent | None = None,
     ) -> dict[str, Any]:
         deadline = time.monotonic() + timeout
         try:
             while not result_path.exists():
+                if relay is not None:
+                    relay.poll_once()
                 if proc.poll() is not None:
                     returncode = proc.returncode
                     self._discard(wait_for_exit=False)
@@ -1365,6 +1869,8 @@ class _BypassHelper:
                     raise TimeoutError(msg)
                 time.sleep(_HELPER_RESULT_POLL_SECONDS)
 
+            if relay is not None:
+                relay.poll_once()
             return json.loads(result_path.read_text(encoding="utf-8"))
         finally:
             # Every way out of here is final for this request: either the answer has been
@@ -1380,7 +1886,13 @@ class _BypassHelper:
 _BYPASS_HELPER = _BypassHelper()
 
 
-def _get_via_subprocess(url: str, retry: int, cancel_flag: Event | None = None) -> str:
+def _get_via_subprocess(
+    url: str,
+    retry: int,
+    cancel_flag: Event | None = None,
+    *,
+    cookies: dict[str, str] | None = None,
+) -> str:
     """Run the browser bypass in a helper process isolated from gunicorn/gevent."""
     _check_cancellation(cancel_flag, "Bypass cancelled before helper process")
     result_path = (
@@ -1401,7 +1913,28 @@ def _get_via_subprocess(url: str, retry: int, cancel_flag: Event | None = None) 
         # private address in the other.
         "public_mirror_hosts": network.get_public_mirror_hosts(),
     }
-    result = _BYPASS_HELPER.run(payload, _BYPASS_SUBPROCESS_TIMEOUT_SECONDS, cancel_flag)
+    if cookies:
+        payload["cookies"] = dict(cookies)
+
+    # When this request came from a person, carry the captcha relay across the process
+    # boundary: the helper writes challenge events and reads click commands as files here.
+    interaction = current_interaction()
+    relay: FileRelayParent | None = None
+    relay_dir: Path | None = None
+    if interaction is not None and interaction.enabled and interaction.file_relay_dir is None:
+        relay_dir = Path(tempfile.mkdtemp(prefix="shelfmark-captcha-relay-"))
+        relay = FileRelayParent(relay_dir, owner_user_id=interaction.user_id)
+        payload["relay_dir"] = str(relay_dir)
+    try:
+        result = _BYPASS_HELPER.run(
+            payload, _BYPASS_SUBPROCESS_TIMEOUT_SECONDS, cancel_flag, relay=relay
+        )
+    finally:
+        if relay is not None:
+            with suppress(Exception):
+                relay.close_all("closed")
+        if relay_dir is not None:
+            shutil.rmtree(relay_dir, ignore_errors=True)
 
     if not isinstance(result, dict):
         msg = "Internal bypasser helper returned an invalid result"
@@ -1417,6 +1950,8 @@ def _get_via_subprocess(url: str, retry: int, cancel_flag: Event | None = None) 
             raise WaitingRoomTimeoutError(error)
         if error_type == PageLoadError.__name__:
             raise PageLoadError(error)
+        if error_type == ChallengeNotSolvedError.__name__:
+            raise ChallengeNotSolvedError(error)
         msg = f"{error_type}: {error}"
         raise RuntimeError(msg)
 
@@ -1425,15 +1960,23 @@ def _get_via_subprocess(url: str, retry: int, cancel_flag: Event | None = None) 
     return html if isinstance(html, str) else ""
 
 
-def get(url: str, retry: int | None = None, cancel_flag: Event | None = None) -> str:
+def get(
+    url: str,
+    retry: int | None = None,
+    cancel_flag: Event | None = None,
+    *,
+    cookies: dict[str, str] | None = None,
+) -> str:
     """Fetch a URL with protection bypass. Creates fresh Chrome instance for each bypass."""
     retry = retry if retry is not None else _coerce_positive_int(app_config.MAX_RETRY, 10)
 
     with LOCKED:
-        # Try cookies first - another request may have completed bypass while waiting
-        cached_result = _try_with_cached_cookies(url, urlparse(url).hostname or "")
-        if cached_result:
-            return cached_result
+        # Try cookies first - another request may have completed bypass while waiting.
+        # Explicit cookies are the caller's current session, not cached clearance.
+        if cookies is None:
+            cached_result = _try_with_cached_cookies(url, urlparse(url).hostname or "")
+            if cached_result:
+                return cached_result
 
         # Re-checked after the cached attempt, not just in get_bypassed_page: that check
         # ran before the queue, and this call may have spent minutes holding for LOCKED
@@ -1450,7 +1993,11 @@ def get(url: str, retry: int | None = None, cancel_flag: Event | None = None) ->
             raise network.RateLimitedError(msg)
 
         if env.DOCKERMODE and os.environ.get(_BYPASS_CHILD_ENV) != "1":
+            if cookies:
+                return _get_via_subprocess(url, retry, cancel_flag, cookies=cookies)
             return _get_via_subprocess(url, retry, cancel_flag)
+        if cookies:
+            return _run_bypass_in_current_process(url, retry, cancel_flag, cookies=cookies)
         return _run_bypass_in_current_process(url, retry, cancel_flag)
 
 
@@ -1862,12 +2409,20 @@ def max_duration_seconds() -> float:
 
 
 def get_bypassed_page(
-    url: str, selector: network.AAMirrorSelector | None = None, cancel_flag: Event | None = None
+    url: str,
+    selector: network.AAMirrorSelector | None = None,
+    cancel_flag: Event | None = None,
+    *,
+    cookies: dict[str, str] | None = None,
 ) -> str | None:
     """Fetch HTML content from a URL using the internal Cloudflare Bypasser."""
     sel = selector or network.AAMirrorSelector()
     attempt_url = sel.rewrite(url)
     hostname = urlparse(attempt_url).hostname or ""
+    if cookies is not None:
+        original_host = (urlparse(url).hostname or "").lower()
+        if not original_host or hostname.lower() != original_host:
+            cookies = None
 
     # A 429 means the origin is throttling this IP; the challenge still renders, so a
     # solve "succeeds" but the cleared request is rejected again and the throttle is only
@@ -1881,20 +2436,27 @@ def get_bypassed_page(
         )
         raise network.RateLimitedError(msg)
 
-    cached_result = _try_with_cached_cookies(attempt_url, hostname)
-    if cached_result:
-        return cached_result
+    if cookies is None:
+        cached_result = _try_with_cached_cookies(attempt_url, hostname)
+        if cached_result:
+            return cached_result
 
     try:
-        response_html = get(attempt_url, cancel_flag=cancel_flag)
-    except BypassCancelledError, WaitingRoomTimeoutError:
+        if cookies:
+            response_html = get(attempt_url, cancel_flag=cancel_flag, cookies=cookies)
+        else:
+            response_html = get(attempt_url, cancel_flag=cancel_flag)
+    except BypassCancelledError, ChallengeNotSolvedError, WaitingRoomTimeoutError:
         raise
     except _CDP_OPERATION_ERRORS + _REQUEST_OPERATION_ERRORS:
         _check_cancellation(cancel_flag, "Bypass cancelled")
         new_base, action = sel.next_mirror_or_rotate_dns()
         if action in ("mirror", "dns") and new_base:
             attempt_url = sel.rewrite(url)
-            response_html = get(attempt_url, cancel_flag=cancel_flag)
+            if cookies:
+                response_html = get(attempt_url, cancel_flag=cancel_flag, cookies=cookies)
+            else:
+                response_html = get(attempt_url, cancel_flag=cancel_flag)
         else:
             raise
 
@@ -2007,8 +2569,22 @@ def _handle_child_request(request_line: str) -> int:
     # parent already ran that same check against a store that is a superset of this one.
     clear_cf_cookies()
 
+    request_cookies = request.get("cookies")
+    child_cookies = request_cookies if isinstance(request_cookies, dict) else None
+
+    relay_dir = request.get("relay_dir")
+    interaction = (
+        InteractionContext(enabled=True, file_relay_dir=Path(relay_dir))
+        if isinstance(relay_dir, str) and relay_dir
+        else None
+    )
+
     try:
-        html = get(url, retry=retry)
+        with use_interaction_context(interaction):
+            if child_cookies:
+                html = get(url, retry=retry, cookies=child_cookies)
+            else:
+                html = get(url, retry=retry)
         cookies, user_agents = export_store()
         payload = {
             "ok": True,

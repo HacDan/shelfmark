@@ -42,7 +42,9 @@ def test_direct_download_source_is_unavailable_without_aa_mirrors(monkeypatch):
         source.get_record("md5-abc")
 
 
-def test_direct_download_explains_aa_requirement_when_only_zlib_is_configured(monkeypatch):
+def test_direct_download_explains_welib_and_oceanofpdf_requirement_when_only_zlib_is_configured(
+    monkeypatch,
+):
     monkeypatch.setattr(config, "get", _fake_config_get({"DIRECT_DOWNLOAD_ENABLED": True}))
     monkeypatch.setattr(
         mirrors,
@@ -51,21 +53,30 @@ def test_direct_download_explains_aa_requirement_when_only_zlib_is_configured(mo
     )
 
     assert mirrors.has_zlib_mirror_configuration() is True
-    assert mirrors.has_aa_mirror_configuration() is False
+    assert mirrors.has_welib_mirror_configuration() is False
+    assert mirrors.has_oceanofpdf_mirror_configuration() is False
 
     source = DirectDownloadSource()
 
     with pytest.raises(
         SearchUnavailableError,
-        match="Anna's Archive or OceanofPDF mirror URL.*only download results found through",
+        match="Welib or OceanofPDF mirror URL.*WELIB_SESSION",
     ):
         source.search(SimpleNamespace(), SimpleNamespace())
 
 
 def test_direct_download_source_is_available_when_enabled_and_configured(monkeypatch):
-
-    monkeypatch.setattr(config, "get", _fake_config_get({"DIRECT_DOWNLOAD_ENABLED": True}))
-    monkeypatch.setattr("shelfmark.core.mirrors.has_aa_mirror_configuration", lambda: True)
+    monkeypatch.setattr(
+        config,
+        "get",
+        _fake_config_get(
+            {
+                "DIRECT_DOWNLOAD_ENABLED": True,
+                "WELIB_SESSION": "session-value",
+                "WELIB_MIRROR_URLS": ["https://welib.example"],
+            }
+        ),
+    )
 
     source = DirectDownloadSource()
 

@@ -255,7 +255,7 @@ def test_failure_only_clears_the_failing_host(monkeypatch):
     """clear_cf_cookies('') means every host - a blank hostname must not wipe
     clearance for sites that are working fine."""
     _seed(monkeypatch)
-    _store([_Cookie("__ddg1_", "other")], url="https://other-site.test/x")
+    _store([_Cookie("__ddg1_", "other", domain=".other-site.test")], url="https://other-site.test/x")
     monkeypatch.setattr(_shared_session(), "get", lambda *a, **k: _Resp(403))
 
     ib._try_with_cached_cookies("https://annas-archive.gl/search", "annas-archive.gl")

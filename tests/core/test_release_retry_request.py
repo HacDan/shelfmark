@@ -39,9 +39,16 @@ def queued(monkeypatch):
     """Record what reaches the download queue instead of queueing it."""
     calls: list[dict] = []
 
-    def fake_queue_release(release_data, priority, *, user_id=None, username=None):
+    def fake_queue_release(release_data, priority, *, user_id=None, username=None, interactive=False):
         """Note the release and who it was queued for, and report it queued."""
-        calls.append({"release": dict(release_data), "user_id": user_id, "username": username})
+        calls.append(
+            {
+                "release": dict(release_data),
+                "user_id": user_id,
+                "username": username,
+                "interactive": interactive,
+            }
+        )
         return True, None
 
     monkeypatch.setattr(orchestrator, "queue_release", fake_queue_release)
@@ -144,6 +151,7 @@ def test_an_admin_retry_fulfils_the_users_request(client, main_module, queued):
     assert call["release"]["source_id"] == "md5-failed"
     assert "request_id" not in call["release"]
     assert call["user_id"] == owner["id"]
+    assert call["interactive"] is False
     updated = main_module.user_db.get_request(reopened["id"])
     assert updated["status"] == "fulfilled"
     assert updated["reviewed_by"] == admin["id"]
@@ -331,6 +339,7 @@ def test_an_owners_retry_links_their_failed_download_to_the_request(
     assert response.status_code == 200, response.get_json()
     assert response.get_json()["request_id"] == reopened["id"]
     assert queued[0]["release"]["_request_id"] == reopened["id"]
+    assert queued[0]["interactive"] is False
     assert main_module.user_db.get_request(reopened["id"])["status"] == "fulfilled"
 
 
@@ -343,6 +352,7 @@ def test_a_download_with_no_failed_task_stays_plain(client, main_module, queued,
 
     assert response.status_code == 200, response.get_json()
     assert "_request_id" not in queued[0]["release"]
+    assert queued[0]["interactive"] is True
 
 
 def test_someone_elses_failed_download_is_not_linked(client, main_module, queued, clean_queue):

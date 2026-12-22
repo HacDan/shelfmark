@@ -271,6 +271,15 @@ def get_welib_url_template() -> str | None:
     return f"{primary}/md5/{{md5}}" if primary else None
 
 
+def _cookie_domains_for_mirrors(mirrors: list[str]) -> set:
+    """Return bare hostnames for a list of configured mirror URLs."""
+    domains = set()
+    for url in mirrors:
+        domain = url.replace("https://", "").replace("http://", "").split("/")[0]
+        domains.add(domain)
+    return domains
+
+
 def get_zlib_cookie_domains() -> set:
     """Get set of Z-Library domains that need full cookie handling.
 
@@ -280,10 +289,9 @@ def get_zlib_cookie_domains() -> set:
         Set of domain strings (without protocol).
 
     """
-    domains = set()
+    return _cookie_domains_for_mirrors(get_zlib_mirrors())
 
-    for url in get_zlib_mirrors():
-        domain = url.replace("https://", "").replace("http://", "").split("/")[0]
-        domains.add(domain)
 
-    return domains
+def get_welib_cookie_domains() -> set:
+    """Get set of Welib domains that need full-session cookie handling."""
+    return _cookie_domains_for_mirrors(get_welib_mirrors())

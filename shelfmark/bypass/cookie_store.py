@@ -70,9 +70,12 @@ def _get_base_domain(domain: str) -> str:
 
 def _get_full_cookie_domains() -> set[str]:
     """Return mirror domains that need full-session cookie extraction."""
-    from shelfmark.core.mirrors import get_zlib_cookie_domains
+    from shelfmark.core.mirrors import get_welib_cookie_domains, get_zlib_cookie_domains
 
-    return {_get_base_domain(domain) for domain in get_zlib_cookie_domains()}
+    return {
+        _get_base_domain(domain)
+        for domain in get_zlib_cookie_domains() | get_welib_cookie_domains()
+    }
 
 
 def _replay_per_check_cookies() -> bool:
@@ -105,6 +108,20 @@ def _cookie_field(cookie: Any, name: str) -> Any:
     if isinstance(cookie, Mapping):
         return cookie.get(name)
     return getattr(cookie, name, None)
+
+
+def _cookie_belongs_to_host(cookie: Any, host: str) -> bool:
+    """Whether a browser cookie is scoped to the page's host or a parent domain.
+
+    A solve page also loads third-party frames (hCaptcha sets __cf_bm on .hcaptcha.com).
+    Those cookies must never be filed under the page's domain and replayed to it.
+    """
+    cookie_domain = _cookie_field(cookie, "domain")
+    if not isinstance(cookie_domain, str) or not cookie_domain.strip():
+        return True
+    domain = cookie_domain.strip().lower().lstrip(".").rstrip(".")
+    target = host.strip().lower().rstrip(".")
+    return bool(domain and target) and (target == domain or target.endswith(f".{domain}"))
 
 
 def _cookie_expiry(cookie: Any) -> float | None:
@@ -153,7 +170,9 @@ def store_extracted_cookies(
     dropped: list[str] = []
     for cookie in cookies:
         name = _cookie_field(cookie, "name") or ""
-        if not _should_extract_cookie(name, extract_all=extract_all):
+        if not _cookie_belongs_to_host(cookie, domain) or not _should_extract_cookie(
+            name, extract_all=extract_all
+        ):
             dropped.append(name)
             continue
         secure = _cookie_field(cookie, "secure")

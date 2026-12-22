@@ -714,6 +714,7 @@ def register_release_routes(
                 priority,
                 user_id=db_user_id,
                 username=_username,
+                interactive=True,
             )
 
             if success:
@@ -763,20 +764,26 @@ def register_release_routes(
                 source_name: str, search_book: BookMetadata
             ) -> tuple[Any | None, list[Any], str | None]:
                 """Search one source and return any error message instead of raising."""
-                return search_source_releases(
-                    source_name,
-                    search_book,
-                    languages=(
-                        browse_filters.lang if source_query_filters is not None else languages
-                    ),
-                    manual_query=(query_text if source_query_filters is not None else manual_query),
-                    indexers=indexers,
-                    expand_search=expand_search,
-                    content_type=content_type,
-                    source_filters=source_query_filters,
-                    user_id=db_user_id,
-                    include_error_detail=resolve_status_scope(require_authenticated=False)[0],
-                )
+                from shelfmark.bypass.captcha_relay import use_interaction
+
+                # A protected source may need the person who asked to solve a captcha.
+                with use_interaction(user_id=db_user_id):
+                    return search_source_releases(
+                        source_name,
+                        search_book,
+                        languages=(
+                            browse_filters.lang if source_query_filters is not None else languages
+                        ),
+                        manual_query=(
+                            query_text if source_query_filters is not None else manual_query
+                        ),
+                        indexers=indexers,
+                        expand_search=expand_search,
+                        content_type=content_type,
+                        source_filters=source_query_filters,
+                        user_id=db_user_id,
+                        include_error_detail=resolve_status_scope(require_authenticated=False)[0],
+                    )
 
             provider = request.args.get("provider", "").strip()
             book_id = request.args.get("book_id", "").strip()
@@ -861,8 +868,11 @@ def register_release_routes(
                     refused_record_mode = policy.source_record_refusal(provider)
                     if refused_record_mode is not None:
                         return _release_listing_block_response(refused_record_mode)
+                from shelfmark.bypass.captcha_relay import use_interaction
+
                 source = get_source(provider)
-                direct_record = source.get_record(book_id)
+                with use_interaction(user_id=db_user_id):
+                    direct_record = source.get_record(book_id)
                 if direct_record is None:
                     return jsonify({"error": "Book not found in release source"}), 404
 
@@ -1048,13 +1058,15 @@ def register_release_routes(
     ) -> Response | tuple[Response, int]:
         """Resolve a source-native browse record for a release source."""
         try:
+            from shelfmark.bypass.captcha_relay import use_interaction
             from shelfmark.release_sources import get_source
 
             source = get_source(source_name)
             refused_mode = policy.source_record_refusal(source_name)
             if refused_mode is not None:
                 return _release_listing_block_response(refused_mode)
-            record = source.get_record(record_id)
+            with use_interaction(user_id=get_session_db_user_id(session)):
+                record = source.get_record(record_id)
             if record is None:
                 return jsonify({"error": "Record not found"}), 404
             return jsonify(_serialize_browse_record(record))

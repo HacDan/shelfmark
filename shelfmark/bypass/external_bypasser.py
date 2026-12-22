@@ -3,11 +3,12 @@
 import random
 import time
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlparse
 
 import requests
 
 from shelfmark.bypass import BypassCancelledError, ChallengeNotSolvedError
-from shelfmark.bypass.challenge import challenge_marker
+from shelfmark.bypass.challenge import challenge_marker, hcaptcha_marker
 from shelfmark.bypass.cookie_store import store_extracted_cookies
 from shelfmark.core.config import config
 from shelfmark.core.logger import setup_logger
@@ -91,7 +92,9 @@ def _store_solution_clearance(target_url: str, solution: Mapping[str, Any]) -> N
     )
 
 
-def _fetch_via_bypasser(target_url: str) -> str | None:
+def _fetch_via_bypasser(
+    target_url: str, *, cookies: dict[str, str] | None = None
+) -> str | None:
     """Make a single request to the external bypasser service. Returns HTML or None.
 
     Raises:
@@ -115,15 +118,21 @@ def _fetch_via_bypasser(target_url: str) -> str | None:
 
     read_timeout = min((bypasser_timeout / 1000) + READ_TIMEOUT_BUFFER, MAX_READ_TIMEOUT)
 
+    payload: dict[str, Any] = {
+        "cmd": "request.get",
+        "url": target_url,
+        "maxTimeout": bypasser_timeout,
+    }
+    if cookies:
+        payload["cookies"] = [
+            {"name": name, "value": value} for name, value in cookies.items() if name
+        ]
+
     try:
         response = get_session().post(
             f"{bypasser_url}{bypasser_path}",
             headers={"Content-Type": "application/json"},
-            json={
-                "cmd": "request.get",
-                "url": target_url,
-                "maxTimeout": bypasser_timeout,
-            },
+            json=payload,
             timeout=(CONNECT_TIMEOUT, read_timeout),
         )
         response.raise_for_status()
@@ -152,7 +161,7 @@ def _fetch_via_bypasser(target_url: str) -> str | None:
         # "Challenge solved!" is the solver's verdict on its own work, and #1289 showed
         # it can be reported alongside a page the caller then rejects. Say what actually
         # came back, so a later report does not have to infer it from downstream errors.
-        marker = challenge_marker(html)
+        marker = hcaptcha_marker(html, target_url) or challenge_marker(html)
         logger.debug(
             "External bypasser page for '%s': %d bytes, challenge_marker=%r",
             target_url,
@@ -223,6 +232,8 @@ def get_bypassed_page(
     url: str,
     selector: network.AAMirrorSelector | None = None,
     cancel_flag: Event | None = None,
+    *,
+    cookies: dict[str, str] | None = None,
 ) -> str | None:
     """Fetch HTML via external bypasser with retries and mirror rotation.
 
@@ -243,9 +254,19 @@ def get_bypassed_page(
         _check_cancelled(cancel_flag, "by user")
 
         attempt_url = sel.rewrite(url)
+        host = (urlparse(url).hostname or "").lower()
+        attempt_host = (urlparse(attempt_url).hostname or "").lower()
+        attempt_cookies = cookies if host and attempt_host == host else None
         try:
-            result = _fetch_via_bypasser(attempt_url)
+            if attempt_cookies is None:
+                result = _fetch_via_bypasser(attempt_url)
+            else:
+                result = _fetch_via_bypasser(attempt_url, cookies=attempt_cookies)
         except ChallengeNotSolvedError as e:
+            if hcaptcha_marker(str(e), attempt_url) is not None:
+                # An hCaptcha image challenge is not a mirror-specific DDoS-Guard
+                # handshake; retrying the same host only wastes the solve timeout.
+                raise
             # Worth the remaining attempts rather than an immediate give-up: the retry
             # rotates onto the next mirror, and that is a different DDoS-Guard host with
             # its own idea of whether this caller needs a CAPTCHA.

@@ -85,6 +85,35 @@ def test_download_url_returns_none_on_rate_limit(monkeypatch):
     assert status_updates == [("resolving", "Server busy, trying next")]
 
 
+def test_download_url_can_disable_cf_cookies(monkeypatch):
+    http = _prepare_download_test(monkeypatch)
+    applied = []
+    seen = {}
+
+    def fake_apply(_url: str, _headers: dict) -> dict:
+        applied.append(True)
+        return {"session": "must-not-leak"}
+
+    def fake_get(url: str, **kwargs):
+        seen.update(kwargs)
+        return _FakeResponse(
+            200,
+            headers={"content-length": "4"},
+            chunks=[b"data"],
+            url=url,
+        )
+
+    monkeypatch.setattr(http, "_apply_cf_bypass", fake_apply)
+    monkeypatch.setattr(_shared_session(), "get", fake_get)
+
+    result = http.download_url("https://cdn.example/book.pdf", use_cf_cookies=False)
+
+    assert result is not None
+    assert result.getvalue() == b"data"
+    assert seen["cookies"] == {}
+    assert applied == []
+
+
 def test_download_url_returns_none_on_timeout(monkeypatch):
     http = _prepare_download_test(monkeypatch)
     status_updates: list[tuple[str, str | None]] = []

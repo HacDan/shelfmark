@@ -58,6 +58,7 @@ from shelfmark.core.auth_routes import (  # noqa: F401
     record_failed_login,
     register_auth_routes,
 )
+from shelfmark.core.captcha_routes import register_captcha_routes
 from shelfmark.core.config import config as app_config
 from shelfmark.core.download_history_service import DownloadHistoryService
 from shelfmark.core.download_recording import register_download_recording
@@ -659,6 +660,8 @@ register_release_routes(
     emit_request_updates=_emit_request_updates,
 )
 
+
+register_captcha_routes(app, login_required, resolve_status_scope=_resolve_status_scope)
 
 register_settings_routes(app, login_required)
 

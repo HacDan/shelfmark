@@ -279,6 +279,7 @@ def queue_release(
     priority: int = 0,
     user_id: int | None = None,
     username: str | None = None,
+    interactive: bool = False,
 ) -> tuple[bool, str | None]:
     """Add a release to the download queue. Returns (success, error_message)."""
     try:
@@ -384,6 +385,7 @@ def queue_release(
             username=username,
             request_id=request_id,
             request_attempt_id=request_attempt_id,
+            interactive=interactive,
             **retry_resolution_fields,
         )
 

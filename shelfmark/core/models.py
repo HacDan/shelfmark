@@ -185,6 +185,10 @@ class DownloadTask:
     request_id: int | None = None  # Origin request ID when queued from request fulfilment
     request_attempt_id: str | None = None  # Attempt token identifying a single request claim
 
+    # True only when the user clicked Download in this session, so a protected source
+    # may show them a captcha challenge. Background and request tasks stay fail-fast.
+    interactive: bool = False
+
     # Runtime state
     priority: int = 0
     added_time: float = field(default_factory=time.time)

@@ -163,6 +163,37 @@ class WebSocketManager:
         if sids:
             logger.info("Disconnected %d Socket.IO client(s) of user %s", len(sids), user_id)
 
+    def client_count_for_user(self, user_id: int | None) -> int:
+        """Count connected clients able to receive events for this owner."""
+        with self._rooms_lock:
+            if user_id is None:
+                return sum(1 for room in self._sid_rooms.values() if room == "admins")
+            return sum(1 for owner in self._sid_users.values() if owner == user_id)
+
+    def emit_to_user(self, event: str, payload: dict[str, Any], user_id: int | None) -> None:
+        """Send one event to the connections of a specific user, or to all admins/no-auth."""
+        socketio = self._get_socketio()
+        if socketio is None:
+            return
+
+        try:
+            if user_id is None:
+                socketio.emit(event, payload, to="admins")
+                return
+            with self._rooms_lock:
+                sids = [sid for sid, owner in self._sid_users.items() if owner == user_id]
+            for sid in sids:
+                socketio.emit(event, payload, to=sid)
+            if sids:
+                return
+            room = f"user_{user_id}"
+            with self._rooms_lock:
+                has_room = room in self._user_rooms
+            if has_room:
+                socketio.emit(event, payload, to=room)
+        except Exception:
+            logger.exception("Error sending %s to user %s", event, user_id)
+
     def broadcast_status_update(self, status_data: dict[str, Any]) -> None:
         """Broadcast status update to all connected clients, filtered by user room."""
         socketio = self._get_socketio()

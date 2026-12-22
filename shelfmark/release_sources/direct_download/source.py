@@ -108,13 +108,13 @@ class DirectDownloadSource(ReleaseSource):
     @property
     def last_search_type(self) -> str:
         """Returns the search type used in the last search() call."""
-        provider = registry.provider_by_id("annas_archive", self._providers)
+        provider = registry.provider_by_id("welib", self._providers)
         return str(getattr(provider, "last_search_type", "title_author"))
 
     @property
     def total_results(self) -> int | None:
         """Returns the total result count from the last search."""
-        provider = registry.provider_by_id("annas_archive", self._providers)
+        provider = registry.provider_by_id("welib", self._providers)
         return getattr(provider, "total_results", None)
 
     def get_column_config(self) -> ReleaseColumnConfig:

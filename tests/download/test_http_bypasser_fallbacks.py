@@ -392,6 +392,36 @@ def test_download_url_ignores_zlib_cookie_refresh_failure(monkeypatch):
     assert result is None
 
 
+def test_get_bypassed_page_force_internal_skips_external_bypasser(monkeypatch):
+    import shelfmark.download.http as http
+
+    calls: list[tuple] = []
+
+    class FakeInternal:
+        def max_duration_seconds(self):
+            return 840.0
+
+        def get_bypassed_page(self, url, selector, cancel_flag, *, cookies=None):
+            calls.append(("internal", url, cookies))
+            return "INT"
+
+    class FakeExternal:
+        def get_bypassed_page(self, *_args, **_kwargs):
+            calls.append(("external",))
+            return "EXT"
+
+    monkeypatch.setattr(http, "_internal_bypasser", FakeInternal())
+    monkeypatch.setattr(http, "_is_using_external_bypasser", lambda: True)
+    monkeypatch.setattr(http, "_get_external_bypasser", lambda: FakeExternal())
+
+    result = http.get_bypassed_page(
+        "https://welib.gl/search", cookies={"session": "seed"}, force_internal=True
+    )
+
+    assert result == "INT"
+    assert calls == [("internal", "https://welib.gl/search", {"session": "seed"})]
+
+
 def test_get_bypassed_page_uses_external_bypasser_when_enabled(monkeypatch):
     import shelfmark.download.http as http
 
@@ -545,3 +575,33 @@ def test_html_get_page_redirect_loop_on_non_aa_host_is_left_alone(monkeypatch):
 
     assert html == ""
     assert bypassed == []
+
+
+def test_get_bypassed_page_forwards_cookies_to_the_active_bypasser(monkeypatch):
+    import shelfmark.download.http as http
+    from shelfmark.download.activity import ACTIVITY_GRACE_STATUS
+
+    captured = {}
+
+    class FakeInternal:
+        def get_bypassed_page(self, url, selector, cancel_flag, *, cookies=None):
+            captured["url"] = url
+            captured["cookies"] = cookies
+            return "SOLVED"
+
+    monkeypatch.setattr(http, "_internal_bypasser", FakeInternal())
+    monkeypatch.setattr(http, "_is_using_external_bypasser", lambda: False)
+    monkeypatch.setattr(http, "_bypass_grace_seconds", lambda: 60.0)
+
+    statuses = []
+    result = http.get_bypassed_page(
+        "https://welib.gl/search",
+        cookies={"session": "seed"},
+        status_callback=lambda status, message: statuses.append((status, message)),
+    )
+
+    assert result == "SOLVED"
+    assert captured == {"url": "https://welib.gl/search", "cookies": {"session": "seed"}}
+    assert ("resolving", "Bypassing protection...") in statuses
+    assert statuses[-1][0] == ACTIVITY_GRACE_STATUS
+    assert float(statuses[-1][1]) == 0.0
