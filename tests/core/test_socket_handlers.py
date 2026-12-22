@@ -143,6 +143,59 @@ class TestConnect:
         assert replayed[0]["host"] == "welib.gl"
         assert replayed[0]["image"] == "data:image/png;base64,AAA"
 
+    def test_an_admin_window_gets_another_users_pending_challenge(self, main_module, client):
+        from shelfmark.bypass import captcha_relay
+        from shelfmark.bypass.captcha_relay import CaptchaRelayManager
+
+        _login(client, user_id="root", db_user_id=None, is_admin=True)
+        manager = CaptchaRelayManager()
+        manager.open_challenge(
+            challenge_id="other-user",
+            owner_user_id=4242,
+            host="welib.gl",
+            image="data:image/png;base64,AAA",
+            ttl_seconds=60,
+            command_sink=lambda _command: None,
+        )
+        with patch.object(captcha_relay, "manager", manager):
+            with patch.object(main_module, "get_auth_mode", return_value="builtin"):
+                with patch.object(main_module.backend, "queue_status", return_value=_STATUS):
+                    with patch.object(main_module.ws_manager, "join_user_room"):
+                        socket = _socket(main_module, client)
+                        events = _events(socket)
+                        socket.disconnect()
+
+        replayed = [payload for name, payload in events if name == "captcha_challenge"]
+        assert [payload["id"] for payload in replayed] == ["other-user"]
+
+    def test_an_admin_window_receives_a_live_challenge_for_another_user(
+        self, main_module, client
+    ):
+        from shelfmark.bypass import captcha_relay
+        from shelfmark.bypass.captcha_relay import CaptchaRelayManager
+
+        _login(client, user_id="root", db_user_id=None, is_admin=True)
+        manager = CaptchaRelayManager()
+        with patch.object(captcha_relay, "manager", manager):
+            with patch.object(main_module, "get_auth_mode", return_value="builtin"):
+                with patch.object(main_module.backend, "queue_status", return_value=_STATUS):
+                    socket = _socket(main_module, client)
+                    socket.get_received()
+
+                    manager.open_challenge(
+                        challenge_id="live-1",
+                        owner_user_id=4242,
+                        host="welib.gl",
+                        image="data:image/png;base64,AAA",
+                        ttl_seconds=60,
+                        command_sink=lambda _command: None,
+                    )
+                    events = _events(socket)
+                    socket.disconnect()
+
+        live = [payload for name, payload in events if name == "captcha_challenge"]
+        assert [payload["id"] for payload in live] == ["live-1"]
+
 
 class TestRequestStatus:
     def test_a_manual_request_syncs_the_room_and_answers_with_the_status(self, main_module, client):

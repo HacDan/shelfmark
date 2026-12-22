@@ -168,11 +168,12 @@ def get_bypassed_page(
 ) -> str | None:
     """Fetch a bypassed page using the active bypasser implementation.
 
-    ``cookies`` seeds the solver browser with an existing site session (Welib's
-    session cookie).  ``status_callback`` lets a provider use the same status and
-    activity-grace handling as html_get_page().  ``force_internal`` picks the
-    in-process/helper bypasser even when an external solver is configured, so a
-    captcha the user must solve in the UI can never be handed to that solver.
+    ``cookies`` seeds the internal solver browser with an existing site session
+    (Welib's session cookie).  ``status_callback`` lets a provider use the same
+    status and activity-grace handling as html_get_page().  ``force_internal``
+    picks the in-process/helper bypasser even when an external solver is
+    configured, so a captcha the user must solve in the UI can never be handed to
+    that solver.
     """
     grace_started = False
     if status_callback is not None:
@@ -188,12 +189,9 @@ def get_bypassed_page(
         request_activity_grace(status_callback, grace_seconds)
         grace_started = True
     try:
-        bypasser = (
-            _get_internal_bypasser()
-            if force_internal or not _is_using_external_bypasser()
-            else _get_external_bypasser()
-        )
-        if cookies is None:
+        use_external = not force_internal and _is_using_external_bypasser()
+        bypasser = _get_external_bypasser() if use_external else _get_internal_bypasser()
+        if use_external or cookies is None:
             return bypasser.get_bypassed_page(url, selector, cancel_flag)
         return bypasser.get_bypassed_page(url, selector, cancel_flag, cookies=cookies)
     finally:

@@ -7,26 +7,20 @@ import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { cancelCaptchaChallenge, sendCaptchaClick } from '../services/api';
 import type { CaptchaChallenge } from '../types';
+import {
+  getCaptchaErrorMessage,
+  getCaptchaErrorStatus,
+  normalizeCaptchaClick,
+  removeCaptchaChallenge,
+  subscribeToCaptchaEvents,
+  upsertCaptchaChallenge,
+  type CaptchaClosedPayload,
+} from './captchaChallengeModal.helpers';
 
 // A click normally answers with a fresh screenshot in about a second. If no update
 // arrives (for example the page navigated), release the picture after this long so
 // the user can try again or cancel.
 const CLICK_REPLY_TIMEOUT_MS = 4000;
-
-const errorStatus = (error: unknown): number | undefined => {
-  if (typeof error !== 'object' || error === null || !('status' in error)) {
-    return undefined;
-  }
-  const status = (error as { status?: unknown }).status;
-  return typeof status === 'number' ? status : undefined;
-};
-
-const errorMessage = (error: unknown, fallback: string): string => {
-  if (error instanceof Error && error.message.trim() !== '') {
-    return error.message;
-  }
-  return fallback;
-};
 
 export const CaptchaChallengeModal = () => {
   const { socket } = useSocket();
@@ -54,41 +48,18 @@ export const CaptchaChallengeModal = () => {
       return undefined;
     }
 
-    const handleChallenge = (challenge: CaptchaChallenge) => {
-      if (!challenge || typeof challenge.id !== 'string') {
-        return;
-      }
-      setChallenges((previous) => {
-        const index = previous.findIndex((item) => item.id === challenge.id);
-        if (index === -1) {
-          return [...previous, challenge];
-        }
-        const existing = previous[index];
-        if (existing.revision === challenge.revision && existing.image === challenge.image) {
-          return previous;
-        }
-        const next = [...previous];
-        next[index] = { ...existing, ...challenge };
-        return next;
-      });
-      if (pendingChallengeIdRef.current === challenge.id) {
+    const handleChallenge = (challenge: CaptchaChallenge | null | undefined) => {
+      setChallenges((previous) => upsertCaptchaChallenge(previous, challenge));
+      if (challenge && pendingChallengeIdRef.current === challenge.id) {
         clearPendingClick();
       }
     };
 
-    const handleClosed = (payload: { id?: string } | null | undefined) => {
-      if (!payload || typeof payload.id !== 'string') {
-        return;
-      }
-      setChallenges((previous) => previous.filter((item) => item.id !== payload.id));
+    const handleClosed = (payload: CaptchaClosedPayload | null | undefined) => {
+      setChallenges((previous) => removeCaptchaChallenge(previous, payload));
     };
 
-    socket.on('captcha_challenge', handleChallenge);
-    socket.on('captcha_closed', handleClosed);
-    return () => {
-      socket.off('captcha_challenge', handleChallenge);
-      socket.off('captcha_closed', handleClosed);
-    };
+    return subscribeToCaptchaEvents(socket, handleChallenge, handleClosed);
   }, [socket, clearPendingClick]);
 
   useEffect(() => {
@@ -111,11 +82,11 @@ export const CaptchaChallengeModal = () => {
       await cancelCaptchaChallenge(challengeId);
       setChallenges((previous) => previous.filter((item) => item.id !== challengeId));
     } catch (caught) {
-      if (errorStatus(caught) === 404) {
-        setChallenges((previous) => previous.filter((item) => item.id !== challengeId));
+      if (getCaptchaErrorStatus(caught) === 404) {
+        setChallenges((previous) => removeCaptchaChallenge(previous, { id: challengeId }));
         return;
       }
-      setError(errorMessage(caught, 'Could not cancel the check. Try again.'));
+      setError(getCaptchaErrorMessage(caught, 'Could not cancel the check. Try again.'));
       setCancelling(false);
     }
   }, [active, cancelling]);
@@ -130,12 +101,15 @@ export const CaptchaChallengeModal = () => {
     if (!active || sending || cancelling) {
       return;
     }
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) {
+    const point = normalizeCaptchaClick(
+      event.clientX,
+      event.clientY,
+      event.currentTarget.getBoundingClientRect(),
+    );
+    if (!point) {
       return;
     }
-    const x = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
-    const y = Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height));
+    const { x, y } = point;
     const challengeId = active.id;
     setSending(true);
     setError(null);
@@ -153,11 +127,11 @@ export const CaptchaChallengeModal = () => {
       await sendCaptchaClick(challengeId, x, y);
     } catch (caught) {
       clearPendingClick();
-      if (errorStatus(caught) === 404) {
-        setChallenges((previous) => previous.filter((item) => item.id !== challengeId));
+      if (getCaptchaErrorStatus(caught) === 404) {
+        setChallenges((previous) => removeCaptchaChallenge(previous, { id: challengeId }));
         return;
       }
-      setError(errorMessage(caught, 'Could not send the click. Try again.'));
+      setError(getCaptchaErrorMessage(caught, 'Could not send the click. Try again.'));
     }
   };
 

@@ -107,47 +107,62 @@ def _manager_with_clients(monkeypatch):
     return manager, sent
 
 
-def test_emit_to_user_targets_only_that_users_connections(monkeypatch):
+def test_emit_to_owner_and_admins_targets_owner_and_admin_connections(monkeypatch):
     manager, sent = _manager_with_clients(monkeypatch)
 
-    manager.emit_to_user("captcha_challenge", {"id": "c1"}, 7)
+    manager.emit_to_owner_and_admins("captcha_challenge", {"id": "c1"}, 7)
 
     assert sent == [
         ("captcha_challenge", {"id": "c1"}, "sid-7a"),
         ("captcha_challenge", {"id": "c1"}, "sid-7b"),
+        ("captcha_challenge", {"id": "c1"}, "sid-admin"),
     ]
 
 
-def test_emit_to_user_without_owner_targets_the_admin_room(monkeypatch):
+def test_emit_to_owner_and_admins_does_not_duplicate_an_admin_owner(monkeypatch):
     manager, sent = _manager_with_clients(monkeypatch)
 
-    manager.emit_to_user("captcha_challenge", {"id": "c1"}, None)
+    manager.emit_to_owner_and_admins("captcha_challenge", {"id": "c1"}, 99)
+
+    assert sent == [("captcha_challenge", {"id": "c1"}, "sid-admin")]
+
+
+def test_emit_to_owner_and_admins_without_owner_targets_the_admin_room(monkeypatch):
+    manager, sent = _manager_with_clients(monkeypatch)
+
+    manager.emit_to_owner_and_admins("captcha_challenge", {"id": "c1"}, None)
 
     assert sent == [("captcha_challenge", {"id": "c1"}, "admins")]
 
 
-def test_emit_to_user_falls_back_to_the_room_when_no_sid_is_tracked(monkeypatch):
+def test_emit_to_owner_and_admins_falls_back_to_the_room_when_no_sid_is_tracked(monkeypatch):
     manager, sent = _manager_with_clients(monkeypatch)
 
-    manager.emit_to_user("captcha_closed", {"id": "c1"}, 8)
-    # sid-8 is tracked, so the event must go to the SID only.
-    assert sent == [("captcha_closed", {"id": "c1"}, "sid-8")]
+    manager.emit_to_owner_and_admins("captcha_closed", {"id": "c1"}, 8)
+    # sid-8 is tracked, so the event goes to the SID and the admin window.
+    assert sent == [
+        ("captcha_closed", {"id": "c1"}, "sid-8"),
+        ("captcha_closed", {"id": "c1"}, "sid-admin"),
+    ]
 
     sent.clear()
     manager.leave_user_room("sid-8")
     manager.sync_user_room("sid-5", is_admin=False, db_user_id=5)
-    manager.emit_to_user("captcha_closed", {"id": "c2"}, 5)
-    assert sent == [("captcha_closed", {"id": "c2"}, "user_5")]
+    manager.emit_to_owner_and_admins("captcha_closed", {"id": "c2"}, 5)
+    assert sent == [
+        ("captcha_closed", {"id": "c2"}, "sid-admin"),
+        ("captcha_closed", {"id": "c2"}, "user_5"),
+    ]
 
 
-def test_client_count_for_user_counts_own_connections_and_admins_room(monkeypatch):
+def test_client_count_for_user_counts_own_connections_and_admin_windows(monkeypatch):
     manager, _sent = _manager_with_clients(monkeypatch)
 
-    assert manager.client_count_for_user(7) == 2
-    assert manager.client_count_for_user(8) == 1
+    assert manager.client_count_for_user(7) == 3
+    assert manager.client_count_for_user(8) == 2
     assert manager.client_count_for_user(99) == 1
     assert manager.client_count_for_user(None) == 1
-    assert manager.client_count_for_user(1234) == 0
+    assert manager.client_count_for_user(1234) == 1
 
     manager.leave_user_room("sid-7a")
-    assert manager.client_count_for_user(7) == 1
+    assert manager.client_count_for_user(7) == 2

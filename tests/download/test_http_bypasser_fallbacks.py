@@ -577,7 +577,7 @@ def test_html_get_page_redirect_loop_on_non_aa_host_is_left_alone(monkeypatch):
     assert bypassed == []
 
 
-def test_get_bypassed_page_forwards_cookies_to_the_active_bypasser(monkeypatch):
+def test_get_bypassed_page_forwards_cookies_to_the_internal_bypasser(monkeypatch):
     import shelfmark.download.http as http
     from shelfmark.download.activity import ACTIVITY_GRACE_STATUS
 
@@ -605,3 +605,22 @@ def test_get_bypassed_page_forwards_cookies_to_the_active_bypasser(monkeypatch):
     assert ("resolving", "Bypassing protection...") in statuses
     assert statuses[-1][0] == ACTIVITY_GRACE_STATUS
     assert float(statuses[-1][1]) == 0.0
+
+
+def test_get_bypassed_page_does_not_forward_cookies_to_the_external_bypasser(monkeypatch):
+    import shelfmark.download.http as http
+
+    calls: list[tuple] = []
+
+    class FakeExternal:
+        def get_bypassed_page(self, url, selector, cancel_flag):
+            calls.append((url, selector, cancel_flag))
+            return "EXT"
+
+    monkeypatch.setattr(http, "_is_using_external_bypasser", lambda: True)
+    monkeypatch.setattr(http, "_get_external_bypasser", lambda: FakeExternal())
+
+    result = http.get_bypassed_page("https://welib.gl/search", cookies={"session": "seed"})
+
+    assert result == "EXT"
+    assert calls == [("https://welib.gl/search", None, None)]

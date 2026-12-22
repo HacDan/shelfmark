@@ -58,41 +58,6 @@ def test_fetch_via_bypasser_posts_expected_payload_and_uses_ssl_verify(monkeypat
     ]
 
 
-def test_fetch_via_bypasser_forwards_session_cookies(monkeypatch):
-    import shelfmark.bypass.external_bypasser as external_bypasser
-
-    sent_payloads = []
-
-    class FakeSession:
-        def post(self, _url, **kwargs):
-            sent_payloads.append(kwargs["json"])
-            return _FakeResponse(
-                {
-                    "status": "ok",
-                    "solution": {"response": "<html>ok</html>"},
-                }
-            )
-
-    def fake_get(key, default=""):
-        values = {
-            "EXT_BYPASSER_URL": "https://bypass.example",
-            "EXT_BYPASSER_PATH": "/v1",
-            "EXT_BYPASSER_TIMEOUT": 60000,
-        }
-        return values.get(key, default)
-
-    monkeypatch.setattr(external_bypasser.config, "get", fake_get)
-    monkeypatch.setattr(external_bypasser, "get_session", lambda: FakeSession())
-
-    assert (
-        external_bypasser._fetch_via_bypasser(
-            "https://welib.gl/search", cookies={"session": "seed"}
-        )
-        == "<html>ok</html>"
-    )
-    assert sent_payloads[0]["cookies"] == [{"name": "session", "value": "seed"}]
-
-
 def test_fetch_via_bypasser_rejects_unsolved_hcaptcha_page(monkeypatch):
     import shelfmark.bypass.external_bypasser as external_bypasser
     from shelfmark.bypass import ChallengeNotSolvedError

@@ -115,7 +115,7 @@ class CaptchaRelayManager:
         try:
             from shelfmark.api.websocket import ws_manager
 
-            ws_manager.emit_to_user(event, payload, owner_user_id)
+            ws_manager.emit_to_owner_and_admins(event, payload, owner_user_id)
         except Exception:
             logger.exception("Could not send %s to the Shelfmark UI", event)
 
@@ -243,7 +243,10 @@ class CaptchaRelayManager:
             ]
 
     def has_clients(self, owner_user_id: int | None) -> bool:
-        """Whether a window is connected that can show this owner's challenge."""
+        """Whether a window is connected that can show this owner's challenge.
+
+        Admin windows can show any user's challenge, so they count as well.
+        """
         try:
             from shelfmark.api.websocket import ws_manager
         except Exception:  # noqa: BLE001 - fall back to waiting instead of failing a solve.

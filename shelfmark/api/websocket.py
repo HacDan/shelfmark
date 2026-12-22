@@ -163,36 +163,46 @@ class WebSocketManager:
         if sids:
             logger.info("Disconnected %d Socket.IO client(s) of user %s", len(sids), user_id)
 
+    def _audience_sids_locked(self, owner_user_id: int) -> tuple[list[str], list[str]]:
+        """Return the owner's SIDs and every admin SID. Caller holds ``_rooms_lock``."""
+        owner_sids = [sid for sid, owner in self._sid_users.items() if owner == owner_user_id]
+        admin_sids = [sid for sid, room in self._sid_rooms.items() if room == "admins"]
+        return owner_sids, admin_sids
+
     def client_count_for_user(self, user_id: int | None) -> int:
-        """Count connected clients able to receive events for this owner."""
+        """Count connected clients able to receive events for this owner.
+
+        Admin windows can show any user's captcha challenge, so they count as windows
+        for every owner, not only for the admin's own id.
+        """
         with self._rooms_lock:
             if user_id is None:
                 return sum(1 for room in self._sid_rooms.values() if room == "admins")
-            return sum(1 for owner in self._sid_users.values() if owner == user_id)
+            owner_sids, admin_sids = self._audience_sids_locked(user_id)
+            return len({*owner_sids, *admin_sids})
 
-    def emit_to_user(self, event: str, payload: dict[str, Any], user_id: int | None) -> None:
-        """Send one event to the connections of a specific user, or to all admins/no-auth."""
+    def emit_to_owner_and_admins(
+        self, event: str, payload: dict[str, Any], owner_user_id: int | None
+    ) -> None:
+        """Send one event to the owner's windows and to every admin window."""
         socketio = self._get_socketio()
         if socketio is None:
             return
 
         try:
-            if user_id is None:
+            if owner_user_id is None:
                 socketio.emit(event, payload, to="admins")
                 return
             with self._rooms_lock:
-                sids = [sid for sid, owner in self._sid_users.items() if owner == user_id]
-            for sid in sids:
+                owner_sids, admin_sids = self._audience_sids_locked(owner_user_id)
+                has_owner_room = f"user_{owner_user_id}" in self._user_rooms
+            targets = list(dict.fromkeys([*owner_sids, *admin_sids]))
+            for sid in targets:
                 socketio.emit(event, payload, to=sid)
-            if sids:
-                return
-            room = f"user_{user_id}"
-            with self._rooms_lock:
-                has_room = room in self._user_rooms
-            if has_room:
-                socketio.emit(event, payload, to=room)
+            if not owner_sids and has_owner_room:
+                socketio.emit(event, payload, to=f"user_{owner_user_id}")
         except Exception:
-            logger.exception("Error sending %s to user %s", event, user_id)
+            logger.exception("Error sending %s to user %s", event, owner_user_id)
 
     def broadcast_status_update(self, status_data: dict[str, Any]) -> None:
         """Broadcast status update to all connected clients, filtered by user room."""

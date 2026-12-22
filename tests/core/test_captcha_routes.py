@@ -18,7 +18,7 @@ def relay(monkeypatch):
     emitted: list[tuple[str, dict, int | None]] = []
     monkeypatch.setattr(
         websocket_module.ws_manager,
-        "emit_to_user",
+        "emit_to_owner_and_admins",
         lambda event, payload, user_id: emitted.append((event, payload, user_id)),
     )
     return manager, emitted
