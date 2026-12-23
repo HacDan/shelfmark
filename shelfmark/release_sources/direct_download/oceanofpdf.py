@@ -1,8 +1,7 @@
 """OceanofPDF search and download.
 
-Unlike the Z-Library, LibGen and Welib sources, which only download files Anna's Archive
-found, OceanofPDF searches and downloads on its own. The whole site sits behind Cloudflare,
-so every page goes through `html_get_page` and its bypasser handoff.
+OceanofPDF searches and downloads on its own, like Welib. The whole site sits behind
+Cloudflare, so every page goes through `html_get_page` and its bypasser handoff.
 
 The download is three hops:
 
@@ -35,6 +34,15 @@ from shelfmark.release_sources.direct_download.common import (
     html_response_text,
     normalize_size,
     parse_search_page,
+)
+from shelfmark.release_sources.direct_download.mirror_pool import (
+    describe_mirror_failures,
+    forget_working_mirror,
+    mark_working_mirror,
+    mirror_for_url,
+    normalize_mirrors,
+    ordered_mirrors,
+    url_matches_base,
 )
 
 if TYPE_CHECKING:
@@ -74,10 +82,16 @@ _HTTP_FORBIDDEN = 403
 _HTTP_SERVICE_UNAVAILABLE = 503
 
 
-def _base_url() -> str | None:
+def _mirrors() -> list[str]:
+    """Return every configured OceanofPDF mirror URL, in the user's order."""
     from shelfmark.core import mirrors
 
-    return mirrors.get_oceanofpdf_base_url()
+    return normalize_mirrors(mirrors.get_oceanofpdf_mirrors())
+
+
+def _base_url() -> str | None:
+    bases = _mirrors()
+    return bases[0] if bases else None
 
 
 def _is_switched_on() -> bool:
@@ -97,25 +111,17 @@ def _is_switched_on() -> bool:
     return False
 
 
-def _is_site_url(url: str) -> bool:
-    """Whether ``url`` is a page of the configured OceanofPDF mirror itself.
+def _is_site_url(url: str, base_url: str | None = None) -> bool:
+    """Whether ``url`` is a page of a configured OceanofPDF mirror.
 
     The book page, the download form's action and any redirect between them must stay on
-    the mirror, same scheme and port, so a record or a page cannot point the fetch at
-    another host. The signed file link is the one URL that legitimately sits elsewhere.
+    the mirror the page came from, same scheme and port, so a record or a page cannot
+    point the fetch at another host. The signed file link is the one URL that
+    legitimately sits elsewhere.
     """
-    base_url = _base_url()
-    if not base_url:
-        return False
-    try:
-        parsed, base = urlparse(url), urlparse(base_url)
-        return (
-            parsed.scheme == base.scheme
-            and (parsed.hostname or "").lower().rstrip(".") == (base.hostname or "").lower()
-            and parsed.port == base.port
-        )
-    except ValueError:
-        return False
+    if base_url:
+        return url_matches_base(url, base_url)
+    return mirror_for_url(url, _mirrors()) is not None
 
 
 def _search_url(base_url: str, query: str) -> str:
@@ -134,12 +140,35 @@ def _image_src(article: Tag) -> str | None:
     return None
 
 
-def _extract_search_result(article: Tag) -> ParsedSearchResult | None:
+def _bind_url_to_mirror(href: str | None, base_url: str | None) -> str | None:
+    """Point a result link at the mirror that served the search page."""
+    if not href:
+        return None
+    if not base_url:
+        return href
+    base = base_url.rstrip("/")
+    resolved = urljoin(base + "/", href)
+    parsed = urlparse(resolved)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    if url_matches_base(resolved, base):
+        return resolved
+    path = parsed.path if parsed.path.startswith("/") else f"/{parsed.path}"
+    query = f"?{parsed.query}" if parsed.query else ""
+    fragment = f"#{parsed.fragment}" if parsed.fragment else ""
+    bound = f"{base}{path}{query}{fragment}"
+    return bound if url_matches_base(bound, base) else None
+
+
+def _extract_search_result(
+    article: Tag, *, base_url: str | None = None
+) -> ParsedSearchResult | None:
     """Extract one OceanofPDF search result for the shared parser."""
     link = article.select_one("h2.entry-title a[href]")
     if not isinstance(link, Tag):
         return None
-    book_url = get_attr(link, "href")
+    raw_url = get_attr(link, "href")
+    book_url = _bind_url_to_mirror(raw_url, base_url)
     title = link.get_text(" ", strip=True)
     if not book_url or not title:
         return None
@@ -150,26 +179,32 @@ def _extract_search_result(article: Tag) -> ParsedSearchResult | None:
     summary = article.select_one(".entry-content, .entry-summary")
     summary_text = summary.get_text(" ", strip=True) if isinstance(summary, Tag) else ""
     author_match = _AUTHOR_PATTERN.search(summary_text)
+    preview = _image_src(article)
+    if preview and base_url:
+        preview = urljoin(base_url.rstrip("/") + "/", preview)
 
     return ParsedSearchResult(
         key=book_url,
         title=title,
         formats=formats,
         author=author_match.group(1).strip() if author_match else None,
-        preview=_image_src(article),
+        preview=preview,
         content="book (unknown)",
         source_url=book_url,
     )
 
 
-def parse_search_results(html: str, filters: SearchFilters | None) -> list[BrowseRecord]:
+def parse_search_results(
+    html: str, filters: SearchFilters | None, *, base_url: str | None = None
+) -> list[BrowseRecord]:
     """Parse an OceanofPDF search page into one record per result and format."""
+    target_base = base_url or _base_url()
     return parse_search_page(
         html,
         filters,
         provider_id=PROVIDER_ID,
         item_selector="article",
-        extract_item=_extract_search_result,
+        extract_item=lambda article: _extract_search_result(article, base_url=target_base),
     )
 
 
@@ -259,8 +294,9 @@ def _post_fetch_form(action_url: str, fields: dict[str, str], referer: str) -> r
     }
     method = "POST"
     url = action_url
+    expected_base = mirror_for_url(referer, _mirrors()) or _base_url()
     for _ in range(_MAX_POST_REDIRECTS + 1):
-        if not _is_site_url(url):
+        if not _is_site_url(url, expected_base):
             msg = f"OceanofPDF download form points off the mirror: {url}"
             raise requests.exceptions.InvalidURL(msg)
         network.ensure_public_destination(url)
@@ -335,11 +371,7 @@ class OceanofPDFProvider:
         )
 
     def handles(self, url: str) -> bool:
-        base_url = _base_url()
-        if not base_url:
-            return False
-        hostname = (urlparse(url).hostname or "").lower().rstrip(".")
-        return bool(hostname) and hostname == (urlparse(base_url).hostname or "").lower()
+        return mirror_for_url(url, _mirrors()) is not None
 
     # --- Search ---
 
@@ -359,6 +391,9 @@ class OceanofPDFProvider:
                 "OceanofPDF answered with a Cloudflare challenge that was not cleared. "
                 "Check that the bypass is enabled and working."
             )
+            raise DirectDownloadUnavailableError(msg)
+        if _SITE_PAGE_MARKER not in html:
+            msg = "OceanofPDF returned an unexpected page instead of search results."
             raise DirectDownloadUnavailableError(msg)
         return html
 
@@ -385,10 +420,14 @@ class OceanofPDFProvider:
         expand_search: bool = False,
         content_type: str = "ebook",
     ) -> list[BrowseRecord]:
-        """Search OceanofPDF, stopping at the first query that finds anything."""
+        """Search OceanofPDF, stopping at the first query that finds anything.
+
+        Mirrors are tried in order, with the mirror that answered last time first.
+        When every mirror fails, the error names each one and why.
+        """
         del book, expand_search, content_type
-        base_url = _base_url()
-        if not base_url:
+        mirrors = _mirrors()
+        if not mirrors:
             return []
 
         if plan.source_filters is not None:
@@ -398,15 +437,42 @@ class OceanofPDFProvider:
             filters = SearchFilters(lang=plan.languages)
             queries = self._queries(plan)
 
-        for query in queries:
-            if search_deadline.expired():
-                logger.info("Release search budget spent; skipping remaining OceanofPDF queries")
-                break
-            logger.debug("Searching OceanofPDF: %s", query)
-            records = parse_search_results(self._fetch_search_page(base_url, query), filters)
-            if records:
-                logger.info("Found %s OceanofPDF releases for %r", len(records), query)
-                return records
+        failures: list[tuple[str, str]] = []
+        for base_url in ordered_mirrors(PROVIDER_ID, mirrors):
+            mirror_failed = False
+            for query in queries:
+                if search_deadline.expired():
+                    logger.info(
+                        "Release search budget spent; skipping remaining OceanofPDF queries"
+                    )
+                    raise DirectDownloadUnavailableError(search_deadline.deadline_message())
+                logger.debug("Searching OceanofPDF on %s: %s", base_url, query)
+                try:
+                    page = self._fetch_search_page(base_url, query)
+                except DirectDownloadUnavailableError as exc:
+                    if search_deadline.expired():
+                        raise DirectDownloadUnavailableError(
+                            search_deadline.deadline_message()
+                        ) from exc
+                    failures.append((base_url, str(exc)))
+                    mirror_failed = True
+                    break
+                records = parse_search_results(page, filters, base_url=base_url)
+                if records:
+                    mark_working_mirror(PROVIDER_ID, base_url)
+                    logger.info(
+                        "Found %s OceanofPDF releases for %r on %s", len(records), query, base_url
+                    )
+                    return records
+            if not mirror_failed:
+                mark_working_mirror(PROVIDER_ID, base_url)
+                return []
+
+        forget_working_mirror(PROVIDER_ID)
+        if failures:
+            detail = describe_mirror_failures(failures)
+            msg = f"Unable to reach OceanofPDF on any configured mirror. {detail}"
+            raise DirectDownloadUnavailableError(msg)
         return []
 
     # --- Download ---
@@ -448,8 +514,9 @@ class OceanofPDFProvider:
         if not self.is_enabled():
             msg = "OceanofPDF is not enabled"
             raise RuntimeError(msg)
-        if not _is_site_url(book_url):
-            msg = f"OceanofPDF record {book_info.id!r} does not point at the configured mirror"
+        mirror_base = mirror_for_url(book_url, _mirrors())
+        if mirror_base is None:
+            msg = f"OceanofPDF record {book_info.id!r} does not point at a configured mirror"
             raise RuntimeError(msg)
 
         def status(message: str) -> None:
@@ -479,7 +546,7 @@ class OceanofPDFProvider:
                 return None
             action, fields = form
             action_url = urljoin(book_url, action)
-            if not _is_site_url(action_url):
+            if not _is_site_url(action_url, mirror_base):
                 logger.warning("OceanofPDF download form points off the mirror: %s", action_url)
                 return None
 

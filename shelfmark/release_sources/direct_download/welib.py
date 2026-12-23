@@ -3,7 +3,7 @@
 Welib access starts with a pasted ``session`` cookie from ``WELIB_SESSION``.
 When Welib answers with its hCaptcha page, the protection bypasser solves it in
 a browser seeded with that session; the verified Welib cookies are kept in
-memory and reused.  Cookies are sent only to the configured Welib host, never to
+memory and reused.  Cookies are sent only to configured Welib mirrors, never to
 the external CDN.  This provider does not use ``/fast_download`` or
 ``/auto_download`` links.
 """
@@ -42,6 +42,15 @@ from shelfmark.release_sources.direct_download.common import (
     normalize_language_token,
     normalize_requested_languages,
     normalize_size,
+)
+from shelfmark.release_sources.direct_download.mirror_pool import (
+    describe_mirror_failures,
+    forget_working_mirror,
+    mark_working_mirror,
+    mirror_for_url,
+    normalize_mirrors,
+    ordered_mirrors,
+    url_matches_base,
 )
 
 if TYPE_CHECKING:
@@ -92,12 +101,17 @@ _HTML_HEADERS = {
 }
 
 
-def _base_url() -> str | None:
-    """Return the first configured Welib mirror URL, without a trailing slash."""
+def _mirrors() -> list[str]:
+    """Return every configured Welib mirror URL, in the user's order."""
     from shelfmark.core import mirrors
 
-    base_url = mirrors.get_welib_primary_url()
-    return base_url.rstrip("/") if isinstance(base_url, str) and base_url.strip() else None
+    return normalize_mirrors(mirrors.get_welib_mirrors())
+
+
+def _base_url() -> str | None:
+    """Return the first configured Welib mirror URL, without a trailing slash."""
+    bases = _mirrors()
+    return bases[0] if bases else None
 
 
 def _session_cookie_value() -> str | None:
@@ -147,22 +161,10 @@ def _is_switched_on() -> bool:
 
 
 def _is_welib_url(url: str, base_url: str | None = None) -> bool:
-    """Return True only for a URL on the configured Welib host."""
-    base = (base_url or _base_url() or "").rstrip("/")
-    if not base or not url:
-        return False
-    try:
-        parsed, base_parsed = urlparse(url), urlparse(base)
-    except ValueError:
-        return False
-    parsed_host = (parsed.hostname or "").lower().rstrip(".")
-    base_host = (base_parsed.hostname or "").lower().rstrip(".")
-    return (
-        parsed.scheme in ("http", "https")
-        and parsed.scheme == base_parsed.scheme
-        and parsed_host == base_host
-        and parsed.port == base_parsed.port
-    )
+    """Return True only for a URL on a configured Welib host."""
+    if base_url:
+        return url_matches_base(url, base_url)
+    return mirror_for_url(url, _mirrors()) is not None
 
 
 def _site_base(base_url: str | None = None) -> str:
@@ -251,6 +253,58 @@ def _is_captcha_html(html: str, url: str = "") -> bool:
     return "captcha" in title or "verify you are human" in title
 
 
+_PARKED_PAGE_MARKERS = (
+    "domain is for sale",
+    "domain for sale",
+    "buy this domain",
+    "domain is parked",
+    "parked domain",
+    "this domain is for sale",
+    "domain has expired",
+)
+
+
+_ERROR_PAGE_MARKERS = (
+    "something went wrong",
+    "internal server error",
+    "service unavailable",
+    "bad gateway",
+    "gateway timeout",
+    "error establishing a database connection",
+    "too many requests",
+)
+_ERROR_PAGE_TITLES = {
+    "error",
+    "access denied",
+    "too many requests",
+    "service unavailable",
+    "bad gateway",
+    "gateway timeout",
+    "page not found",
+}
+
+
+def _unusable_search_page_reason(html: str) -> str | None:
+    """Return why a search response is not a usable Welib page, if it is not."""
+    if not html or not html.strip():
+        return "empty response"
+    lowered = html.lower()
+    if any(marker in lowered for marker in _PARKED_PAGE_MARKERS):
+        return "parked or unrelated page"
+    soup = BeautifulSoup(html, "html.parser")
+    title = _normalize_text(soup.title.get_text(" ", strip=True)).lower() if soup.title else ""
+    if (
+        title in _ERROR_PAGE_TITLES
+        or title.startswith("error")
+        or re.match(r"^[45]\d\d\b", title)
+        or "page not found" in title
+    ):
+        return "error page"
+    if not soup.select(".book-card") and any(marker in lowered for marker in _ERROR_PAGE_MARKERS):
+        return "error page"
+    return None
+
+
 class _SearchCard(TypedDict):
     md5: str
     title: str
@@ -266,10 +320,10 @@ class _SearchCard(TypedDict):
 _last_configured_sessions: dict[str, str] = {}
 
 
-def _request_cookies(seed_cookie: str) -> dict[str, str]:
+def _request_cookies(seed_cookie: str, *, base_url: str | None = None) -> dict[str, str]:
     """Build the Welib-host cookie map from the seed and remembered session cookies."""
     cookies = {"session": seed_cookie}
-    host = (urlparse(_site_base()).hostname or "").lower()
+    host = (urlparse(base_url or _site_base()).hostname or "").lower()
     if host:
         previous_seed = _last_configured_sessions.get(host)
         if previous_seed is not None and previous_seed != seed_cookie:
@@ -329,22 +383,24 @@ def _fetch_html(
     url: str,
     cookie: str,
     *,
+    base_url: str | None = None,
     cancel_flag: Event | None = None,
     status_callback: Callable[[str, str | None], None] | None = None,
 ) -> tuple[str, str]:
     """Fetch a Welib page with only Welib-host cookies.
 
-    Redirects are followed manually and only while they stay on the configured
-    Welib host, so the cookie cannot leak to another host.  A redirect or page
-    that is Welib's hCaptcha challenge is solved by the bypasser seeded with the
-    current session cookie.
+    Redirects are followed manually and only while they stay on the Welib host
+    that was asked, so the cookie cannot leak to another host.  A redirect or
+    page that is Welib's hCaptcha challenge is solved by the bypasser seeded with
+    the current session cookie.
     """
-    if not _is_welib_url(url):
+    expected_base = base_url or mirror_for_url(url, _mirrors()) or _base_url()
+    if not expected_base or not _is_welib_url(url, expected_base):
         msg = f"Refusing to fetch a non-Welib URL: {url}"
         raise DirectDownloadUnavailableError(msg)
 
     session = network.get_public_session()
-    request_cookies = _request_cookies(cookie)
+    request_cookies = _request_cookies(cookie, base_url=expected_base)
     current_url = url
     for _ in range(_MAX_REDIRECTS + 1):
         if cancel_flag is not None and cancel_flag.is_set():
@@ -368,7 +424,7 @@ def _fetch_html(
             location = headers.get("Location") or headers.get("location")
             if location:
                 next_url = urljoin(current_url, location)
-                if not _is_welib_url(next_url):
+                if not _is_welib_url(next_url, expected_base):
                     msg = f"Welib redirected off its configured host: {next_url}"
                     raise DirectDownloadUnavailableError(msg)
                 if _is_captcha_html("", next_url):
@@ -814,15 +870,7 @@ class WelibProvider:
         return _base_url() is not None and _session_cookie_value() is not None and _is_switched_on()
 
     def handles(self, url: str) -> bool:
-        base = _base_url()
-        if not base:
-            return False
-        try:
-            hostname = (urlparse(url).hostname or "").lower().rstrip(".")
-            base_hostname = (urlparse(base).hostname or "").lower().rstrip(".")
-        except ValueError:
-            return False
-        return bool(hostname) and hostname == base_hostname
+        return _is_welib_url(url)
 
     def _ensure_configured(self) -> tuple[str, str]:
         base_url = _base_url()
@@ -886,11 +934,16 @@ class WelibProvider:
         expand_search: bool = False,
         content_type: str = "ebook",
     ) -> list[BrowseRecord]:
-        """Search Welib with ISBN first, then title and author queries."""
+        """Search Welib with ISBN first, then title and author queries.
+
+        Mirrors are tried in order, with the mirror that answered last time first.
+        A mirror that cannot be reached, returns a CAPTCHA page or serves an unusable
+        page is skipped. When every mirror fails, the error names each one and why.
+        """
         del book, content_type
-        base_url = _base_url()
+        mirrors = _mirrors()
         cookie = _session_cookie_value()
-        if not base_url or not cookie:
+        if not mirrors or not cookie:
             return []
 
         self._last_search_type = "title_author"
@@ -905,29 +958,60 @@ class WelibProvider:
             filters = SearchFilters(lang=getattr(plan, "languages", None))
         queries = self._queries(plan, expand_search=expand_search)
 
-        for query, search_type in queries:
-            if not query:
-                continue
-            if search_deadline.expired():
-                logger.info("Release search budget spent; skipping remaining Welib queries")
-                break
-            search_url = f"{base_url}/search?q={quote_plus(query)}"
-            logger.debug("Searching Welib: %s", query)
-            try:
-                html, final_url = _fetch_html(search_url, cookie)
-            except requests.exceptions.RequestException as exc:
-                msg = f"Unable to reach Welib. {exc}"
-                raise DirectDownloadUnavailableError(msg) from exc
+        failures: list[tuple[str, str]] = []
+        for base_url in ordered_mirrors(PROVIDER_ID, mirrors):
+            mirror_failed = False
+            for query, search_type in queries:
+                if not query:
+                    continue
+                if search_deadline.expired():
+                    logger.info("Release search budget spent; skipping remaining Welib queries")
+                    raise DirectDownloadUnavailableError(search_deadline.deadline_message())
+                search_url = f"{base_url}/search?q={quote_plus(query)}"
+                logger.debug("Searching Welib on %s: %s", base_url, query)
+                try:
+                    html, final_url = _fetch_html(search_url, cookie, base_url=base_url)
+                except DirectDownloadUnavailableError as exc:
+                    if search_deadline.expired():
+                        raise DirectDownloadUnavailableError(
+                            search_deadline.deadline_message()
+                        ) from exc
+                    failures.append((base_url, str(exc)))
+                    mirror_failed = True
+                    break
+                except requests.exceptions.RequestException as exc:
+                    failures.append((base_url, f"Unable to reach Welib. {exc}"))
+                    mirror_failed = True
+                    break
 
-            if _is_captcha_html(html, final_url):
-                raise DirectDownloadUnavailableError(_CAPTCHA_MESSAGE)
+                if _is_captcha_html(html, final_url):
+                    failures.append((base_url, _CAPTCHA_MESSAGE))
+                    mirror_failed = True
+                    break
+                unusable_reason = _unusable_search_page_reason(html)
+                if unusable_reason is not None:
+                    failures.append((base_url, unusable_reason))
+                    mirror_failed = True
+                    break
 
-            records = parse_search_results(html, filters, base_url=base_url)
-            if records:
-                self._last_search_type = search_type
-                logger.info("Found %s Welib releases for %r", len(records), query)
-                return records
+                records = parse_search_results(html, filters, base_url=base_url)
+                if records:
+                    mark_working_mirror(PROVIDER_ID, base_url)
+                    self._last_search_type = search_type
+                    logger.info(
+                        "Found %s Welib releases for %r on %s", len(records), query, base_url
+                    )
+                    return records
 
+            if not mirror_failed:
+                mark_working_mirror(PROVIDER_ID, base_url)
+                return []
+
+        forget_working_mirror(PROVIDER_ID)
+        if failures:
+            detail = describe_mirror_failures(failures)
+            msg = f"Unable to search Welib on any configured mirror. {detail}"
+            raise DirectDownloadUnavailableError(msg)
         return []
 
     def get_record(
@@ -941,19 +1025,41 @@ class WelibProvider:
         md5 = _normalize_md5(record_id)
         if not md5:
             return None
-        base_url, cookie = self._ensure_configured()
-        book_url = _book_url(md5, base_url)
-        try:
-            html, final_url = _fetch_html(book_url, cookie)
-        except requests.exceptions.RequestException as exc:
-            msg = f"Unable to reach Welib. {exc}"
-            raise DirectDownloadUnavailableError(msg) from exc
-        if _is_captcha_html(html, final_url):
-            raise DirectDownloadUnavailableError(_CAPTCHA_MESSAGE)
-        if not html:
-            msg = f"Unable to reach Welib for record {md5}"
-            raise DirectDownloadUnavailableError(msg)
-        return parse_book_page(html, md5, base_url=base_url)
+        _, cookie = self._ensure_configured()
+
+        failures: list[tuple[str, str]] = []
+        for base_url in ordered_mirrors(PROVIDER_ID, _mirrors()):
+            book_url = _book_url(md5, base_url)
+            try:
+                html, final_url = _fetch_html(book_url, cookie, base_url=base_url)
+            except DirectDownloadUnavailableError as exc:
+                if search_deadline.expired():
+                    raise DirectDownloadUnavailableError(
+                        search_deadline.deadline_message()
+                    ) from exc
+                failures.append((base_url, str(exc)))
+                continue
+            except requests.exceptions.RequestException as exc:
+                failures.append((base_url, f"Unable to reach Welib. {exc}"))
+                continue
+            if _is_captcha_html(html, final_url):
+                failures.append((base_url, _CAPTCHA_MESSAGE))
+                continue
+            if not html:
+                failures.append((base_url, "empty response"))
+                continue
+            try:
+                record = parse_book_page(html, md5, base_url=base_url)
+            except (RuntimeError, ValueError) as exc:
+                failures.append((base_url, str(exc)))
+                continue
+            mark_working_mirror(PROVIDER_ID, base_url)
+            return record
+
+        forget_working_mirror(PROVIDER_ID)
+        detail = describe_mirror_failures(failures)
+        msg = f"Unable to reach Welib for record {md5}. {detail}"
+        raise DirectDownloadUnavailableError(msg)
 
     def _resolve_cdn_url(
         self,
@@ -1031,9 +1137,14 @@ class WelibProvider:
             msg = f"Welib record {book_info.id!r} has no valid MD5"
             raise RuntimeError(msg)
 
-        if book_info.source_url and not _is_welib_url(book_info.source_url, base_url):
-            msg = f"Welib record {book_info.id!r} does not point at the configured mirror"
+        source_base = (
+            mirror_for_url(book_info.source_url, _mirrors()) if book_info.source_url else None
+        )
+        if book_info.source_url and source_base is None:
+            msg = f"Welib record {book_info.id!r} does not point at a configured mirror"
             raise RuntimeError(msg)
+        if source_base:
+            base_url = source_base
 
         book_url = _book_url(md5, base_url)
         if book_info.source_url and _md5_from_url(book_info.source_url) == md5:
@@ -1048,6 +1159,7 @@ class WelibProvider:
             html, final_url = _fetch_html(
                 book_url,
                 cookie,
+                base_url=base_url,
                 cancel_flag=cancel_flag,
                 status_callback=status_callback,
             )

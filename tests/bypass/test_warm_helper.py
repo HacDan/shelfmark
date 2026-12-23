@@ -254,7 +254,7 @@ def test_successful_bypass_closes_its_browser(monkeypatch):
     """A living helper must not accumulate browsers: each bypass ends with Chrome gone."""
     import shelfmark.bypass.internal_bypasser as internal_bypasser
 
-    async def _get(_url, _driver, _cancel=None):
+    async def _get(_url, _driver, _cancel=None, **_kwargs):
         return "<html>ok</html>"
 
     driver, closed = _bypass_with_recorded_driver(monkeypatch, _get)
@@ -269,7 +269,7 @@ def test_failed_bypass_closes_its_browser(monkeypatch):
     """The same has to hold when the bypass raises on its way out."""
     import shelfmark.bypass.internal_bypasser as internal_bypasser
 
-    async def _get(_url, _driver, _cancel=None):
+    async def _get(_url, _driver, _cancel=None, **_kwargs):
         raise internal_bypasser.BypassCancelledError("cancelled")
 
     driver, closed = _bypass_with_recorded_driver(monkeypatch, _get)
@@ -363,7 +363,7 @@ def test_child_bypass_runs_on_the_long_lived_worker_loop(monkeypatch):
 
     loops: list[asyncio.AbstractEventLoop] = []
 
-    async def _record_loop(_url, _driver, _cancel=None):
+    async def _record_loop(_url, _driver, _cancel=None, **_kwargs):
         loops.append(asyncio.get_running_loop())
         return "<html>ok</html>"
 
@@ -390,7 +390,7 @@ def test_child_bypass_carries_its_own_deadline(monkeypatch):
         timeouts.append(timeout)
         return real_run(coro, timeout=timeout)
 
-    async def _get(_url, _driver, _cancel=None):
+    async def _get(_url, _driver, _cancel=None, **_kwargs):
         return "<html>ok</html>"
 
     _bypass_with_recorded_driver(monkeypatch, _get)
@@ -429,7 +429,7 @@ def test_in_process_bypass_keeps_the_parents_budget(monkeypatch):
         timeouts.append(timeout)
         return real_run(coro, timeout=timeout)
 
-    async def _get(_url, _driver, _cancel=None):
+    async def _get(_url, _driver, _cancel=None, **_kwargs):
         return "<html>ok</html>"
 
     _bypass_with_recorded_driver(monkeypatch, _get)

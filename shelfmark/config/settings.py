@@ -1793,7 +1793,8 @@ def download_source_settings() -> list[SettingsField]:
             label="Welib Session Cookie",
             description=(
                 "Paste the session cookie value from a Welib browser tab. Shelfmark sends "
-                "this cookie only to the Welib host. Welib needs a mirror URL in Mirrors."
+                "this cookie only to configured Welib mirrors. Welib searches and downloads "
+                "directly; add a Welib mirror in Mirrors."
             ),
             placeholder="session cookie value",
         ),
@@ -2087,7 +2088,11 @@ def mirror_settings() -> list[SettingsField]:
         TagListField(
             key="WELIB_MIRROR_URLS",
             label="Welib",
-            description="Only the first mirror in the list is used.",
+            description=(
+                "Searches and downloads directly, without Anna's Archive. Mirrors are tried "
+                "in the order you add them until one works. The site is behind hCaptcha, so "
+                "set WELIB_SESSION and enable the bypass."
+            ),
             placeholder="https://your-welib-mirror.example",
         ),
         # === OCEANOFPDF ===
@@ -2095,9 +2100,9 @@ def mirror_settings() -> list[SettingsField]:
             key="OCEANOFPDF_MIRROR_URLS",
             label="OceanofPDF",
             description=(
-                "Searches and downloads directly, without Anna's Archive. Only the first "
-                "mirror in the list is used. The site is behind Cloudflare, so the bypass "
-                "must be enabled."
+                "Searches and downloads directly, without Anna's Archive. Mirrors are tried "
+                "in the order you add them until one works. The site is behind Cloudflare, "
+                "so the bypass must be enabled."
             ),
             placeholder="https://oceanofpdf.com",
         ),

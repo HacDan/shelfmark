@@ -98,7 +98,7 @@ def _run(monkeypatch, outcomes, *, retry=10, seconds_per_load=1.0):
         browsers.append(object())
         return browsers[-1]
 
-    async def _get(_url, driver, _cancel=None):
+    async def _get(_url, driver, _cancel=None, **_kwargs):
         loads.append(driver)
         clock["now"] += seconds_per_load
         outcome = outcomes[min(len(loads), len(outcomes)) - 1]
@@ -147,7 +147,7 @@ def test_a_failed_load_is_not_retried_without_an_attempt_or_time_left(monkeypatc
 def test_the_helper_process_passes_the_failure_on(monkeypatch):
     """In Docker the browser runs in a helper, and the error crosses as a name and a text."""
     answer = {"ok": False, "error_type": "PageLoadError", "error": "could not load example.com"}
-    monkeypatch.setattr(b, "_BYPASS_HELPER", SimpleNamespace(run=lambda *_args: answer))
+    monkeypatch.setattr(b, "_BYPASS_HELPER", SimpleNamespace(run=lambda *_args, **_kwargs: answer))
 
     with pytest.raises(PageLoadError, match=r"^could not load example\.com$"):
         b._get_via_subprocess(URL, retry=10)

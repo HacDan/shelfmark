@@ -208,7 +208,7 @@ def test_page_load_loop_stops_before_the_worker_deadline(monkeypatch, bypass):
     async def _create():
         return object()
 
-    async def _get(_url, _driver, _cancel=None) -> str:
+    async def _get(_url, _driver, _cancel=None, **_kwargs) -> str:
         attempts["n"] += 1
         # Each pass eats a realistic slice of the budget.
         clock["now"] += 120.0
@@ -247,7 +247,7 @@ def test_page_load_loop_still_makes_one_attempt_on_a_spent_budget(monkeypatch, b
     async def _create():
         return object()
 
-    async def _get(_url, _driver, _cancel=None) -> str:
+    async def _get(_url, _driver, _cancel=None, **_kwargs) -> str:
         attempts["n"] += 1
         return "<html>solved</html>"
 

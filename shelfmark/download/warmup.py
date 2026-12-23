@@ -1,13 +1,14 @@
 """Boot-time warm-up of the direct-download source.
 
-The first AA search after a cold start pays for the whole cold path at once: DNS
-resolution, electing a live mirror, spinning up headless Chrome and solving the
-DDoS-Guard challenge. That is tens of seconds with the user sat at the search box.
+The first direct-download search after a cold start pays for the whole cold path at
+once: DNS resolution, electing a live mirror, spinning up headless Chrome and
+solving protection challenges. That is tens of seconds with the user sat at the
+search box.
 
 Running one throwaway search shortly after boot moves that cost off the user's first
-search. It primes the DNS cache, elects (and quarantines) mirrors, and leaves the
-clearance cookie in the bypasser's per-domain cache, so the first real search reuses
-it instead of solving from scratch.
+search. It primes the DNS cache, elects (and remembers) a working mirror, and leaves
+clearance cookies in the bypasser's per-domain cache, so the first real search can
+reuse them.
 
 Runs on a daemon thread and swallows every failure: this is an optimisation, and a
 source that is down at boot must not affect startup or health.
@@ -90,13 +91,37 @@ def warmup_query() -> str:
     return query or _DEFAULT_QUERY
 
 
+def _run_direct_search(query: str) -> list[object]:
+    """Run one search through the enabled Direct Download providers."""
+    from shelfmark.core.search_plan import ReleaseSearchPlan, ReleaseSearchVariant
+    from shelfmark.metadata_providers import BookMetadata
+    from shelfmark.release_sources.direct_download import DirectDownloadSource
+
+    variant = ReleaseSearchVariant(title=query, author="")
+    plan = ReleaseSearchPlan(
+        languages=None,
+        isbn_candidates=[],
+        author="",
+        title_variants=[variant],
+        grouped_title_variants=[variant],
+    )
+    book = BookMetadata(
+        provider="manual",
+        provider_id="search-warmup",
+        provider_display_name="Search warm-up",
+        title=query,
+        search_title=query,
+    )
+    return DirectDownloadSource().search(book, plan)
+
+
 def run_warmup() -> bool:
     """Run one warm-up search. Returns True if it produced results.
 
     Never raises: every failure mode here is one the next real search would hit
     anyway, and reporting it is the search path's job, not the warm-up's.
     """
-    from shelfmark.core.mirrors import has_aa_mirror_configuration
+    from shelfmark.release_sources.direct_download import registry
 
     # Checked here rather than only at schedule time: the delay is what this races with,
     # so the user's first search usually lands *during* the wait, not before it.
@@ -104,17 +129,14 @@ def run_warmup() -> bool:
         logger.info("Search warm-up skipped: a real search got there first")
         return False
 
-    if not has_aa_mirror_configuration():
-        logger.debug("Search warm-up skipped: no Anna's Archive mirrors configured")
+    if not registry.enabled_providers():
+        logger.debug("Search warm-up skipped: no Direct Download search source is configured")
         return False
 
     query = warmup_query()
     logger.info("Warming up direct download search (%r)", query)
     try:
-        from shelfmark.core.models import SearchFilters
-        from shelfmark.release_sources.direct_download import search_books
-
-        results, _ = search_books(query, SearchFilters())
+        results = _run_direct_search(query)
     except Exception:
         # Broad by design: a warm-up must never take the app down, and the source
         # raises everything from network errors to parse failures.

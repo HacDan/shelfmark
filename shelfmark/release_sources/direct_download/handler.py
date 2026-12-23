@@ -38,7 +38,7 @@ def _download_book(
     cancel_flag: Event | None = None,
     status_callback: Callable[[str, str | None], None] | None = None,
 ) -> str | None:
-    """Route a website record or an Anna's Archive MD5 to its download flow."""
+    """Route a website record or a legacy Anna's Archive MD5 to its download flow."""
     provider = registry.provider_for_record(book_info)
     if provider is None:
         msg = f"No Direct Download provider owns record {book_info.id!r}"
@@ -161,8 +161,8 @@ class DirectDownloadHandler(DownloadHandler):
                 if network.dns_interference_detected():
                     status_callback(
                         "error",
-                        "All sources failed - your network/ISP appears to be blocking "
-                        "Anna's Archive. Enable DNS-over-HTTPS in settings.",
+                        "All sources failed - your network or ISP may be blocking the "
+                        "download sources. Enable DNS-over-HTTPS in settings.",
                     )
                 else:
                     status_callback("error", "All download sources failed")

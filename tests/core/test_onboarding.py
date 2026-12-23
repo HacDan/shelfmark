@@ -63,8 +63,10 @@ def test_get_onboarding_config_uses_release_source_settings_pages():
     assert "DIRECT_DOWNLOAD_ENABLED" not in direct_download_fields
     assert "FAST_SOURCES_DISPLAY" not in direct_download_fields
     assert "SOURCE_PRIORITY" not in direct_download_fields
-    assert "AA_DONATOR_KEY" in direct_download_fields
-    assert "AA_MIRROR_URLS" in direct_download_fields
+    assert "WELIB_SESSION" in direct_download_fields
+    assert "WELIB_MIRROR_URLS" in direct_download_fields
+    assert "OCEANOFPDF_MIRROR_URLS" in direct_download_fields
+    assert "AA_MIRROR_URLS" not in direct_download_fields
     assert "LIBGEN_ADDITIONAL_URLS" not in direct_download_fields
     assert "ZLIB_PRIMARY_URL" not in direct_download_fields
     assert "EXT_BYPASSER_TIMEOUT" not in direct_download_bypass_fields
@@ -80,6 +82,7 @@ def test_save_onboarding_settings_enables_selected_release_sources(monkeypatch):
     import shelfmark.core.config as app_config
     import shelfmark.core.onboarding as onboarding
 
+    monkeypatch.delenv("WELIB_SESSION", raising=False)
     save_calls: list[tuple[str, dict[str, object]]] = []
 
     def _fake_save(tab_name: str, values: dict[str, object]) -> bool:
@@ -100,7 +103,9 @@ def test_save_onboarding_settings_enables_selected_release_sources(monkeypatch):
                 "audiobookbay",
                 "prowlarr",
             ],
-            "AA_MIRROR_URLS": ["https://annas-archive.example"],
+            "WELIB_SESSION": "welib-session",
+            "WELIB_MIRROR_URLS": ["https://welib.example"],
+            "OCEANOFPDF_MIRROR_URLS": ["https://oceanofpdf.example"],
             "PROWLARR_URL": "http://prowlarr:9696",
             "PROWLARR_API_KEY": "secret-key",
             "ABB_HOSTNAME": "audiobookbay.lu",
@@ -112,10 +117,12 @@ def test_save_onboarding_settings_enables_selected_release_sources(monkeypatch):
     assert result == {"success": True, "message": "Onboarding complete!"}
     assert any(
         payload.get("DIRECT_DOWNLOAD_ENABLED") is True
+        and payload.get("WELIB_SESSION") == "welib-session"
         for payload in grouped_calls["download_sources"]
     )
     assert any(
-        payload.get("AA_MIRROR_URLS") == ["https://annas-archive.example"]
+        payload.get("WELIB_MIRROR_URLS") == ["https://welib.example"]
+        and payload.get("OCEANOFPDF_MIRROR_URLS") == ["https://oceanofpdf.example"]
         for payload in grouped_calls["mirrors"]
     )
     assert any(

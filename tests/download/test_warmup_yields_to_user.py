@@ -15,14 +15,19 @@ import shelfmark.download.warmup as warmup
 # whatever else shared their xdist worker.
 
 
+def _enable_direct_source(monkeypatch):
+    from shelfmark.release_sources.direct_download import registry
+
+    monkeypatch.setattr(registry, "enabled_providers", lambda: (object(),))
+
+
 def test_warmup_runs_when_nobody_has_searched(monkeypatch):
-    monkeypatch.setattr(
-        "shelfmark.core.mirrors.has_aa_mirror_configuration", lambda: True, raising=False
-    )
+    _enable_direct_source(monkeypatch)
     searched: list[str] = []
     monkeypatch.setattr(
-        "shelfmark.release_sources.direct_download.search_books",
-        lambda query, _filters: (searched.append(query), ["a result"], None)[1:],
+        warmup,
+        "_run_direct_search",
+        lambda query: (searched.append(query), ["a result"])[1],
     )
 
     assert warmup.run_warmup() is True
@@ -32,8 +37,9 @@ def test_warmup_runs_when_nobody_has_searched(monkeypatch):
 def test_warmup_stands_down_once_a_real_search_has_started(monkeypatch):
     searched: list[str] = []
     monkeypatch.setattr(
-        "shelfmark.release_sources.direct_download.search_books",
-        lambda query, _filters: searched.append(query) or [],
+        warmup,
+        "_run_direct_search",
+        lambda query: searched.append(query) or [],
     )
 
     warmup.note_user_search()
@@ -45,13 +51,12 @@ def test_warmup_stands_down_once_a_real_search_has_started(monkeypatch):
 def test_the_check_happens_at_fire_time_not_schedule_time(monkeypatch):
     """The start-up delay is exactly what this races with, so a search that lands during
     the wait has to count - checking only in start() would miss every real case."""
-    monkeypatch.setattr(
-        "shelfmark.core.mirrors.has_aa_mirror_configuration", lambda: True, raising=False
-    )
+    _enable_direct_source(monkeypatch)
     searched: list[str] = []
     monkeypatch.setattr(
-        "shelfmark.release_sources.direct_download.search_books",
-        lambda query, _filters: searched.append(query) or [],
+        warmup,
+        "_run_direct_search",
+        lambda query: searched.append(query) or [],
     )
 
     # Scheduling succeeds: at this point nothing has searched.

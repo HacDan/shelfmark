@@ -3235,6 +3235,7 @@ Filter DNB results by Default Book Languages: each user's own setting, else the 
 | `DIRECT_DOWNLOAD_ENABLED` | Show Direct Download in release-source lists and allow Direct mode searches. Add your own mirror URLs in the Mirrors tab before using it. | boolean | `false` |
 | `DIRECT_DOWNLOAD_LANGUAGE_FROM_PATH` | When language metadata is missing or unknown, parse the distant path (file path shown in search results) for language tags like [BD FR] or [En]. Also enables local language filtering so lgli files without AA language metadata are not excluded before the distant path can be checked. | boolean | `false` |
 | `AA_DONATOR_KEY` | Enables fast download access on AA. Get this from your donator account page. | string (secret) | _none_ |
+| `WELIB_SESSION` | Paste the session cookie value from a Welib browser tab. Shelfmark sends this cookie only to configured Welib mirrors. Welib searches and downloads directly; add a Welib mirror in Mirrors. | string (secret) | _none_ |
 | `FAST_SOURCES_DISPLAY` | Always tried first, no waiting or bypass required. | JSON array | _see UI for defaults_ |
 | `SOURCE_PRIORITY` | Fallback sources, may have waiting. Requires bypasser. Drag to reorder. | JSON array | _see UI for defaults_ |
 | `MAX_RETRY` | Maximum retry attempts for failed downloads. | number | `10` |
@@ -3276,6 +3277,15 @@ When language metadata is missing or unknown, parse the distant path (file path 
 **Account Donator Key**
 
 Enables fast download access on AA. Get this from your donator account page.
+
+- **Type:** string (secret)
+- **Default:** _none_
+
+#### `WELIB_SESSION`
+
+**Welib Session Cookie**
+
+Paste the session cookie value from a Welib browser tab. Shelfmark sends this cookie only to configured Welib mirrors. Welib searches and downloads directly; add a Welib mirror in Mirrors.
 
 - **Type:** string (secret)
 - **Default:** _none_
@@ -3503,8 +3513,8 @@ Keep Chrome's sandbox on in the built-in bypasser. The container must be created
 | `AA_MIRROR_URLS` | List the Anna's Archive mirror URLs you want Shelfmark to use. Type a URL and press Enter to add it. Order matters when Auto is selected. | string (comma-separated) | _empty list_ |
 | `LIBGEN_MIRROR_URLS` | Mirrors are tried in the order you add them until one works. | string (comma-separated) | _empty list_ |
 | `ZLIB_MIRROR_URLS` | Only the first mirror in the list is used. | string (comma-separated) | _empty list_ |
-| `WELIB_MIRROR_URLS` | Only the first mirror in the list is used. | string (comma-separated) | _empty list_ |
-| `OCEANOFPDF_MIRROR_URLS` | Searches and downloads directly, without Anna's Archive. Only the first mirror in the list is used. The site is behind Cloudflare, so the bypass must be enabled. | string (comma-separated) | _empty list_ |
+| `WELIB_MIRROR_URLS` | Searches and downloads directly, without Anna's Archive. Mirrors are tried in the order you add them until one works. The site is behind hCaptcha, so set WELIB_SESSION and enable the bypass. | string (comma-separated) | _empty list_ |
+| `OCEANOFPDF_MIRROR_URLS` | Searches and downloads directly, without Anna's Archive. Mirrors are tried in the order you add them until one works. The site is behind Cloudflare, so the bypass must be enabled. | string (comma-separated) | _empty list_ |
 
 <details>
 <summary>Detailed descriptions</summary>
@@ -3550,7 +3560,7 @@ Only the first mirror in the list is used.
 
 **Welib**
 
-Only the first mirror in the list is used.
+Searches and downloads directly, without Anna's Archive. Mirrors are tried in the order you add them until one works. The site is behind hCaptcha, so set WELIB_SESSION and enable the bypass.
 
 - **Type:** string (comma-separated)
 - **Default:** _empty list_
@@ -3559,7 +3569,7 @@ Only the first mirror in the list is used.
 
 **OceanofPDF**
 
-Searches and downloads directly, without Anna's Archive. Only the first mirror in the list is used. The site is behind Cloudflare, so the bypass must be enabled.
+Searches and downloads directly, without Anna's Archive. Mirrors are tried in the order you add them until one works. The site is behind Cloudflare, so the bypass must be enabled.
 
 - **Type:** string (comma-separated)
 - **Default:** _empty list_

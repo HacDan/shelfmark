@@ -176,7 +176,7 @@ def test_helper_preserves_waiting_room_timeout_type(monkeypatch):
         b,
         "_BYPASS_HELPER",
         SimpleNamespace(
-            run=lambda *args: {
+            run=lambda *args, **kwargs: {
                 "ok": False,
                 "error_type": "WaitingRoomTimeoutError",
                 "error": "Queue timed out",

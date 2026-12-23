@@ -79,10 +79,12 @@ BOOK_HTML = f"""
 @pytest.fixture(autouse=True)
 def _clear_welib_cookie_store(monkeypatch):
     from shelfmark.bypass import cookie_store
+    from shelfmark.release_sources.direct_download import mirror_pool
 
     monkeypatch.setattr(cookie_store, "_cf_cookies", {})
     monkeypatch.setattr(cookie_store, "_cf_user_agents", {})
     monkeypatch.setattr(welib, "_last_configured_sessions", {})
+    monkeypatch.setattr(mirror_pool, "_last_good_mirror", {})
 
 
 def _configure(monkeypatch, *, session="session-value"):
@@ -423,6 +425,151 @@ def test_download_waits_for_countdown_and_fetches_cdn_without_cookie(monkeypatch
     assert cdn_calls[0][2]["use_cf_cookies"] is False
     assert cdn_calls[0][2]["referer"] == SLOW_URL
     assert destination.read_bytes() == b"%PDF-1.3 test"
+
+
+def test_search_fails_over_to_next_mirror_and_remembers_it(monkeypatch):
+    values = _configure(monkeypatch)
+    values["WELIB_MIRROR_URLS"] = ["https://dead.test", "https://live.test"]
+    calls = []
+
+    class FakeSession:
+        def get(self, url, **kwargs):
+            calls.append((url, kwargs["cookies"]))
+            if url.startswith("https://dead.test/"):
+                raise welib.requests.exceptions.ConnectionError("dead mirror")
+            return SimpleNamespace(status_code=200, text=SEARCH_HTML, url=url)
+
+    monkeypatch.setattr(welib.network, "get_public_session", lambda: FakeSession())
+    provider = welib.WelibProvider()
+
+    records = provider.search(SimpleNamespace(), _search_plan())
+
+    assert records
+    assert all(record.source_url == f"https://live.test/md5/{WANTED}" for record in records)
+    assert records[0].preview == "https://live.test/cover.jpg"
+    assert [url for url, _cookies in calls] == [
+        "https://dead.test/search?q=The+Hobbit",
+        "https://live.test/search?q=The+Hobbit",
+    ]
+    assert calls[1][1] == {"session": "session-value"}
+
+    # The mirror that answered is tried first on the next search.
+    calls.clear()
+    provider.search(SimpleNamespace(), _search_plan())
+    assert calls[0][0] == "https://live.test/search?q=The+Hobbit"
+
+
+def test_provider_handles_any_configured_mirror(monkeypatch):
+    values = _configure(monkeypatch)
+    values["WELIB_MIRROR_URLS"] = ["https://primary.test", "https://backup.test"]
+    provider = welib.WelibProvider()
+
+    assert provider.handles("https://primary.test/md5/" + WANTED)
+    assert provider.handles("https://backup.test/md5/" + WANTED)
+    assert not provider.handles("https://annas-archive.example/md5/" + WANTED)
+
+
+def test_search_skips_a_mirror_that_returns_an_error_page(monkeypatch):
+    values = _configure(monkeypatch)
+    values["WELIB_MIRROR_URLS"] = ["https://error.test", "https://live.test"]
+
+    class FakeSession:
+        def get(self, url, **kwargs):
+            if url.startswith("https://error.test/"):
+                return SimpleNamespace(
+                    status_code=200,
+                    text="<html><head><title>Error</title></head><body>Something went wrong</body></html>",
+                    url=url,
+                )
+            return SimpleNamespace(status_code=200, text=SEARCH_HTML, url=url)
+
+    monkeypatch.setattr(welib.network, "get_public_session", lambda: FakeSession())
+
+    records = welib.WelibProvider().search(SimpleNamespace(), _search_plan())
+
+    assert records
+    assert all(record.source_url == f"https://live.test/md5/{WANTED}" for record in records)
+
+
+def test_search_reports_every_mirror_when_none_answers(monkeypatch):
+    from shelfmark.release_sources.direct_download import mirror_pool
+
+    values = _configure(monkeypatch)
+    values["WELIB_MIRROR_URLS"] = [
+        "https://dead.test",
+        "https://parked.test",
+        "https://error.test",
+    ]
+
+    class FakeSession:
+        def get(self, url, **kwargs):
+            if url.startswith("https://dead.test/"):
+                raise welib.requests.exceptions.ConnectionError("connection refused")
+            if url.startswith("https://error.test/"):
+                return SimpleNamespace(
+                    status_code=200,
+                    text="<html><head><title>Error</title></head><body>Something went wrong</body></html>",
+                    url=url,
+                )
+            return SimpleNamespace(
+                status_code=200,
+                text="<html><title>Domain for sale</title><body>Buy this domain</body></html>",
+                url=url,
+            )
+
+    monkeypatch.setattr(welib.network, "get_public_session", lambda: FakeSession())
+    mirror_pool.mark_working_mirror("welib", "https://dead.test")
+
+    with pytest.raises(welib.DirectDownloadUnavailableError) as excinfo:
+        welib.WelibProvider().search(SimpleNamespace(), _search_plan())
+
+    message = str(excinfo.value)
+    assert "Unable to search Welib on any configured mirror" in message
+    assert "https://dead.test" in message
+    assert "https://parked.test" in message
+    assert "https://error.test" in message
+    assert "parked" in message
+    assert "error page" in message
+    assert mirror_pool._last_good_mirror.get("welib") is None
+
+
+def test_get_record_fails_over_to_next_mirror(monkeypatch):
+    values = _configure(monkeypatch)
+    values["WELIB_MIRROR_URLS"] = ["https://dead.test", "https://live.test"]
+
+    class FakeSession:
+        def get(self, url, **kwargs):
+            if url.startswith("https://dead.test/"):
+                raise welib.requests.exceptions.ConnectionError("dead mirror")
+            return SimpleNamespace(status_code=200, text=BOOK_HTML, url=url)
+
+    monkeypatch.setattr(welib.network, "get_public_session", lambda: FakeSession())
+
+    record = welib.WelibProvider().get_record(WANTED)
+
+    assert record is not None
+    assert record.source_url == f"https://live.test/md5/{WANTED}"
+
+
+def test_download_accepts_a_record_from_a_configured_backup_mirror(monkeypatch, tmp_path):
+    values = _configure(monkeypatch)
+    values["WELIB_MIRROR_URLS"] = ["https://primary.test", "https://backup.test"]
+
+    class CaptchaSession:
+        def get(self, url, **_kwargs):
+            return SimpleNamespace(
+                status_code=200,
+                text="<html><title>Verify you are human</title><div class='h-captcha'></div></html>",
+                url=url,
+            )
+
+    monkeypatch.setattr(welib.network, "get_public_session", lambda: CaptchaSession())
+    monkeypatch.setattr(welib.downloader, "is_cf_bypass_enabled", lambda: False)
+    record = welib.parse_book_page(BOOK_HTML, WANTED, base_url="https://backup.test")
+    assert record.source_url == f"https://backup.test/md5/{WANTED}"
+
+    with pytest.raises(welib.DirectDownloadUnavailableError, match="CAPTCHA"):
+        welib.WelibProvider().download(record, tmp_path / "book.pdf", None, Event(), None)
 
 
 def test_ready_link_rejects_missing_md5_and_forbidden_paths():

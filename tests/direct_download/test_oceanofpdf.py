@@ -102,6 +102,10 @@ CHALLENGE_PAGE = (
     "</body></html>"
 )
 
+ERROR_PAGE = (
+    "<html><head><title>Error</title></head><body><h1>Something went wrong</h1></body></html>"
+)
+
 
 @pytest.fixture
 def configured(monkeypatch):
@@ -210,6 +214,30 @@ def test_results_without_a_language_survive_a_language_filter():
 
 def test_empty_search_page_parses_to_no_records():
     assert op.parse_search_results(EMPTY_SEARCH_PAGE, SearchFilters()) == []
+
+
+def test_search_results_bind_links_to_the_answering_mirror():
+    page = _page(
+        _article(
+            "/authors/relative-book/",
+            "Relative Book",
+            "[EPUB] Relative Book Download",
+            "Download by A. B. Download Relative Book in EPUB format.",
+        )
+        + _article(
+            DUNE_URL,
+            "Dune",
+            "[PDF] Dune Download",
+            "Download by Frank Herbert. Download Dune in PDF format.",
+        )
+    )
+
+    records = op.parse_search_results(page, SearchFilters(format=["epub", "pdf"]), base_url=BACKUP)
+
+    assert [record.source_url for record in records] == [
+        f"{BACKUP}/authors/relative-book/",
+        BACKUP + "/authors/frank-herbert/pdf-epub-dune-download-85663993149/",
+    ]
 
 
 # --- Book page and interstitial parsing ---
@@ -329,6 +357,72 @@ def test_search_without_a_mirror_returns_nothing(monkeypatch):
     assert op.OceanofPDFProvider().search(SimpleNamespace(), _plan()) == []
 
 
+BACKUP = "https://ocean-backup.example"
+
+
+def test_search_fails_over_to_next_mirror_and_remembers_it(configured, monkeypatch):
+    from shelfmark.release_sources.direct_download import mirror_pool
+
+    monkeypatch.setattr(mirror_pool, "_last_good_mirror", {})
+    monkeypatch.setattr(mirrors, "_get_config", lambda: {"OCEANOFPDF_MIRROR_URLS": [BASE, BACKUP]})
+    requested = _serve_pages(
+        monkeypatch,
+        {
+            f"{BASE}/?s=Dune+Frank+Herbert": CHALLENGE_PAGE,
+            f"{BACKUP}/?s=Dune+Frank+Herbert": SEARCH_PAGE,
+        },
+    )
+    provider = op.OceanofPDFProvider()
+
+    records = provider.search(SimpleNamespace(), _plan())
+
+    assert records[0].title == "Dune"
+    assert records[0].source_url == (
+        f"{BACKUP}/authors/frank-herbert/pdf-epub-dune-download-85663993149/"
+    )
+    assert requested == [f"{BASE}/?s=Dune+Frank+Herbert", f"{BACKUP}/?s=Dune+Frank+Herbert"]
+
+    requested.clear()
+    provider.search(SimpleNamespace(), _plan())
+    assert requested[0] == f"{BACKUP}/?s=Dune+Frank+Herbert"
+
+
+def test_broken_200_page_fails_over_to_next_mirror(configured, monkeypatch):
+    from shelfmark.release_sources.direct_download import mirror_pool
+
+    monkeypatch.setattr(mirror_pool, "_last_good_mirror", {})
+    monkeypatch.setattr(mirrors, "_get_config", lambda: {"OCEANOFPDF_MIRROR_URLS": [BASE, BACKUP]})
+    requested = _serve_pages(
+        monkeypatch,
+        {
+            f"{BASE}/?s=Dune+Frank+Herbert": ERROR_PAGE,
+            f"{BACKUP}/?s=Dune+Frank+Herbert": SEARCH_PAGE,
+        },
+    )
+
+    records = op.OceanofPDFProvider().search(SimpleNamespace(), _plan())
+
+    assert records
+    assert requested == [f"{BASE}/?s=Dune+Frank+Herbert", f"{BACKUP}/?s=Dune+Frank+Herbert"]
+
+
+def test_search_reports_every_mirror_when_none_answers(configured, monkeypatch):
+    from shelfmark.release_sources.direct_download import mirror_pool
+
+    monkeypatch.setattr(mirror_pool, "_last_good_mirror", {})
+    monkeypatch.setattr(mirrors, "_get_config", lambda: {"OCEANOFPDF_MIRROR_URLS": [BASE, BACKUP]})
+    _serve_pages(monkeypatch, {})
+
+    with pytest.raises(DirectDownloadUnavailableError) as excinfo:
+        op.OceanofPDFProvider().search(SimpleNamespace(), _plan())
+
+    message = str(excinfo.value)
+    assert "Unable to reach OceanofPDF on any configured mirror" in message
+    assert BASE in message
+    assert BACKUP in message
+    assert mirror_pool._last_good_mirror.get("oceanofpdf") is None
+
+
 # --- Provider download ---
 
 
@@ -389,6 +483,43 @@ def test_download_posts_the_form_and_saves_the_file(configured, monkeypatch, tmp
     assert posts[0]["data"] == {"id": "srv3", "filename": "Dune_1_-_Frank_Herbert.epub"}
     assert posts[0]["headers"]["Referer"] == DUNE_URL
     assert downloads == [{"link": FILE_URL, "size": "952 KB", "referer": FETCH_URL}]
+
+
+def test_download_accepts_a_record_from_a_configured_backup_mirror(
+    configured, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(mirrors, "_get_config", lambda: {"OCEANOFPDF_MIRROR_URLS": [BASE, BACKUP]})
+    backup_url = DUNE_URL.replace(BASE, BACKUP)
+    backup_fetch_url = f"{BACKUP}/Fetching_Resource.php"
+    _serve_pages(
+        monkeypatch,
+        {backup_url: BOOK_PAGE.replace(BASE, BACKUP)},
+    )
+    posts: list[dict] = []
+
+    def fake_post(url, *, data, headers, **_kwargs):
+        posts.append({"url": url, "data": data, "headers": headers})
+        return _FakeResponse(INTERSTITIAL_PAGE, url=backup_fetch_url)
+
+    monkeypatch.setattr(_shared_session(), "post", fake_post)
+    monkeypatch.setattr(
+        op.downloader,
+        "download_url",
+        lambda *_args, **_kwargs: BytesIO(b"PK" * 10_000),
+    )
+    record = BrowseRecord(
+        id="oceanofpdf:backup",
+        title="Dune",
+        source="direct_download",
+        format="epub",
+        source_url=backup_url,
+    )
+
+    result = op.OceanofPDFProvider().download(record, tmp_path / "dune.epub", None, Event(), None)
+
+    assert result == FILE_URL
+    assert posts[0]["url"] == backup_fetch_url
+    assert posts[0]["headers"]["Referer"] == backup_url
 
 
 def test_download_form_post_never_offers_brotli(configured, monkeypatch, tmp_path):
@@ -553,11 +684,15 @@ def test_annas_archive_cascade_ignores_the_oceanofpdf_entry(monkeypatch):
     assert "oceanofpdf" not in [entry["id"] for entry in aa._get_source_priority()]
 
 
-def test_provider_handles_only_its_configured_host(configured):
+def test_provider_handles_only_its_configured_host(configured, monkeypatch):
     provider = op.OceanofPDFProvider()
 
     assert provider.handles(DUNE_URL)
     assert not provider.handles("https://annas-archive.example/md5/abc")
+
+    monkeypatch.setattr(mirrors, "_get_config", lambda: {"OCEANOFPDF_MIRROR_URLS": [BASE, BACKUP]})
+    assert provider.handles(f"{BACKUP}/authors/book/")
+    assert not provider.handles("https://other.example/book/")
 
 
 def test_direct_download_is_available_with_only_oceanofpdf(configured, monkeypatch):

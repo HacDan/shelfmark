@@ -212,7 +212,7 @@ def get_oceanofpdf_mirrors() -> list[str]:
 
 
 def get_oceanofpdf_base_url() -> str | None:
-    """Get the OceanofPDF mirror in use. Only the first configured one is used."""
+    """Get the first configured OceanofPDF mirror. Searches try the others when it fails."""
     mirrors = get_oceanofpdf_mirrors()
     return mirrors[0] if mirrors else None
 

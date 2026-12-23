@@ -25,6 +25,7 @@ from shelfmark.release_sources import (
 )
 from shelfmark.release_sources.direct_download import registry
 from shelfmark.release_sources.direct_download.common import (
+    DirectDownloadProvider,
     DirectDownloadUnavailableError,
     RecordLookupProvider,
 )
@@ -93,8 +94,8 @@ def _browse_record_to_release(record: BrowseRecord) -> Release:
 class DirectDownloadSource(ReleaseSource):
     """Direct download source - searches web sources for books.
 
-    This wraps the search_books() functionality to provide releases
-    via the plugin interface.
+    This combines the registered direct-download search providers and converts
+    their browse records to releases via the plugin interface.
     """
 
     name = "direct_download"
@@ -104,17 +105,26 @@ class DirectDownloadSource(ReleaseSource):
     def __init__(self) -> None:
         """Initialize per-instance search state for direct downloads."""
         self._providers = registry.create_providers()
+        self._last_answered_provider_id: str | None = None
+
+    def _search_info_provider(self) -> DirectDownloadProvider | None:
+        """Return the provider that answered, falling back to Welib."""
+        preferred = self._last_answered_provider_id or "welib"
+        provider = registry.provider_by_id(preferred, self._providers)
+        if provider is not None:
+            return provider
+        return registry.provider_by_id("welib", self._providers)
 
     @property
     def last_search_type(self) -> str:
         """Returns the search type used in the last search() call."""
-        provider = registry.provider_by_id("welib", self._providers)
+        provider = self._search_info_provider()
         return str(getattr(provider, "last_search_type", "title_author"))
 
     @property
     def total_results(self) -> int | None:
         """Returns the total result count from the last search."""
-        provider = registry.provider_by_id("welib", self._providers)
+        provider = self._search_info_provider()
         return getattr(provider, "total_results", None)
 
     def get_column_config(self) -> ReleaseColumnConfig:
@@ -184,7 +194,7 @@ class DirectDownloadSource(ReleaseSource):
         return True
 
     def get_destination_override(self, task: DownloadTask) -> Path | None:
-        """Apply Anna's Archive content-type routing when configured."""
+        """Apply content-type routing when configured."""
         if check_audiobook(task.content_type):
             return None
         return get_aa_content_type_dir(task.content_type)
@@ -204,6 +214,9 @@ class DirectDownloadSource(ReleaseSource):
 
         releases: list[Release] = []
         failures: list[Exception] = []
+        self._last_answered_provider_id = None
+        first_answered_provider_id: str | None = None
+        results_provider_id: str | None = None
         providers = registry.enabled_providers(self._providers)
         for index, provider in enumerate(providers):
             try:
@@ -228,7 +241,17 @@ class DirectDownloadSource(ReleaseSource):
                 logger.warning("%s search failed: %s", provider.display_name, exc)
                 failures.append(exc)
                 continue
+            provider_id = getattr(provider, "id", None)
+            if provider_id is not None:
+                if first_answered_provider_id is None:
+                    first_answered_provider_id = provider_id
+                if records and results_provider_id is None:
+                    results_provider_id = provider_id
             releases.extend(_browse_record_to_release(record) for record in records)
+
+        # The search metadata comes from the first provider that returned results,
+        # or from the first provider that answered when every provider was empty.
+        self._last_answered_provider_id = results_provider_id or first_answered_provider_id
 
         # A provider failure is only quiet when another provider answered. Otherwise the
         # caller has to see it, or a failed search reads as a search with no hits.
