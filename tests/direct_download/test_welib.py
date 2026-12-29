@@ -104,7 +104,11 @@ def _configure(monkeypatch, *, session="session-value"):
 
 
 def test_registry_keeps_legacy_annas_archive_but_does_not_search_it():
-    assert [provider.id for provider in registry.create_providers()] == ["welib", "oceanofpdf"]
+    assert [provider.id for provider in registry.create_providers()] == [
+        "welib",
+        "zlib",
+        "oceanofpdf",
+    ]
 
     legacy = registry.provider_by_id("annas_archive")
     assert legacy is not None

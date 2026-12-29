@@ -114,8 +114,9 @@ NOT_SENT_BY_ACTIONS: frozenset[str] = frozenset(
         "OIDC_CLIENT_SECRET",
         # Sync now runs from saved settings; the token never travels with the request.
         "HARDCOVER_SYNC_TOKEN",
-        # The download sources tab has no action that tests the donator key.
+        # The download sources tab has no action that tests the donator or Z-Library keys.
         "AA_DONATOR_KEY",
+        "ZLIB_SESSION",
     }
 )
 

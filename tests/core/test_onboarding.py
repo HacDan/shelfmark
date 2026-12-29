@@ -64,7 +64,9 @@ def test_get_onboarding_config_uses_release_source_settings_pages():
     assert "FAST_SOURCES_DISPLAY" not in direct_download_fields
     assert "SOURCE_PRIORITY" not in direct_download_fields
     assert "WELIB_SESSION" in direct_download_fields
+    assert "ZLIB_SESSION" in direct_download_fields
     assert "WELIB_MIRROR_URLS" in direct_download_fields
+    assert "ZLIB_MIRROR_URLS" in direct_download_fields
     assert "OCEANOFPDF_MIRROR_URLS" in direct_download_fields
     assert "AA_MIRROR_URLS" not in direct_download_fields
     assert "LIBGEN_ADDITIONAL_URLS" not in direct_download_fields
@@ -83,6 +85,7 @@ def test_save_onboarding_settings_enables_selected_release_sources(monkeypatch):
     import shelfmark.core.onboarding as onboarding
 
     monkeypatch.delenv("WELIB_SESSION", raising=False)
+    monkeypatch.delenv("ZLIB_SESSION", raising=False)
     save_calls: list[tuple[str, dict[str, object]]] = []
 
     def _fake_save(tab_name: str, values: dict[str, object]) -> bool:
@@ -104,7 +107,9 @@ def test_save_onboarding_settings_enables_selected_release_sources(monkeypatch):
                 "prowlarr",
             ],
             "WELIB_SESSION": "welib-session",
+            "ZLIB_SESSION": "zlib-session",
             "WELIB_MIRROR_URLS": ["https://welib.example"],
+            "ZLIB_MIRROR_URLS": ["https://zlib.example"],
             "OCEANOFPDF_MIRROR_URLS": ["https://oceanofpdf.example"],
             "PROWLARR_URL": "http://prowlarr:9696",
             "PROWLARR_API_KEY": "secret-key",
@@ -118,10 +123,12 @@ def test_save_onboarding_settings_enables_selected_release_sources(monkeypatch):
     assert any(
         payload.get("DIRECT_DOWNLOAD_ENABLED") is True
         and payload.get("WELIB_SESSION") == "welib-session"
+        and payload.get("ZLIB_SESSION") == "zlib-session"
         for payload in grouped_calls["download_sources"]
     )
     assert any(
         payload.get("WELIB_MIRROR_URLS") == ["https://welib.example"]
+        and payload.get("ZLIB_MIRROR_URLS") == ["https://zlib.example"]
         and payload.get("OCEANOFPDF_MIRROR_URLS") == ["https://oceanofpdf.example"]
         for payload in grouped_calls["mirrors"]
     )

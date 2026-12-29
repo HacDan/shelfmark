@@ -7,6 +7,7 @@ from shelfmark.core.config import config
 from shelfmark.release_sources.direct_download.annas_archive import AnnasArchiveProvider
 from shelfmark.release_sources.direct_download.oceanofpdf import OceanofPDFProvider
 from shelfmark.release_sources.direct_download.welib import WelibProvider
+from shelfmark.release_sources.direct_download.zlibrary import ZLibraryProvider
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -15,7 +16,7 @@ if TYPE_CHECKING:
     from shelfmark.release_sources.direct_download.common import DirectDownloadProvider
 
 
-PROVIDER_TYPES = (WelibProvider, OceanofPDFProvider)
+PROVIDER_TYPES = (WelibProvider, ZLibraryProvider, OceanofPDFProvider)
 # Kept out of search, but old queued tasks and old record IDs still resolve here.
 LEGACY_PROVIDER_TYPES = (AnnasArchiveProvider,)
 _AA_MD5_PATTERN = re.compile(r"^[0-9a-f]{32}$", re.IGNORECASE)
@@ -42,8 +43,9 @@ def get_unavailable_reason(
         return "Direct Download is disabled. Enable the source in Settings."
     if not enabled_providers(providers):
         return (
-            "Direct Download is not configured. Add at least one Welib or OceanofPDF mirror URL in "
-            "Settings. Welib also needs the WELIB_SESSION cookie in Download Sources."
+            "Direct Download is not configured. Add at least one Welib, Z-Library or "
+            "OceanofPDF mirror URL in Settings. Welib and Z-Library also need their session "
+            "cookies in Download Sources."
         )
     return None
 

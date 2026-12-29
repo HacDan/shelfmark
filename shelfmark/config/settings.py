@@ -42,6 +42,7 @@ from shelfmark.core.utils import (
     DEFAULT_AUDIOBOOK_FORMATS,
     DEFAULT_EBOOK_FORMATS,
 )
+from shelfmark.core.zlib_session import parse_zlib_session
 
 _DOWNLOAD_CLIENT_COMPLETED_PATH_TIMEOUT_DEFAULT = 60
 _DOWNLOAD_CLIENT_COMPLETED_PATH_TIMEOUT_MAX = 3600
@@ -1687,7 +1688,7 @@ def _get_fast_source_defaults() -> list[dict[str, str | bool]]:
 
 
 def _get_slow_source_options() -> list[dict[str, str | bool | None]]:
-    """Slow download sources - configurable order. All require bypasser."""
+    """Slow download sources - configurable order."""
     from shelfmark.core.config import config
     from shelfmark.core.mirrors import get_download_source_missing_mirror_reason
 
@@ -1701,6 +1702,11 @@ def _get_slow_source_options() -> list[dict[str, str | bool | None]]:
             if not config.get("WELIB_SESSION", ""):
                 return "Set the Welib session cookie (WELIB_SESSION)"
             return None
+        if source_id == "zlib":
+            has_session = parse_zlib_session(config.get("ZLIB_SESSION", "")) is not None
+            if has_session or bypass_enabled:
+                return None
+            return "Set the Z-Library session cookie (ZLIB_SESSION) or enable Cloudflare bypass"
         if not bypass_enabled:
             return "Requires Cloudflare bypass"
         return None
@@ -1729,8 +1735,8 @@ def _get_slow_source_options() -> list[dict[str, str | bool | None]]:
         },
         {
             "id": "zlib",
-            "label": "Zlib",
-            "description": "Alternative mirror",
+            "label": "Z-Library",
+            "description": "Searches and downloads directly from Z-Library",
             "isLocked": _get_reason("zlib") is not None,
             "disabledReason": _get_reason("zlib"),
         },
@@ -1798,6 +1804,16 @@ def download_source_settings() -> list[SettingsField]:
             ),
             placeholder="session cookie value",
         ),
+        PasswordField(
+            key="ZLIB_SESSION",
+            label="Z-Library Session Cookie",
+            description=(
+                "Paste the remix_userid and remix_userkey cookies from a signed-in Z-Library "
+                "browser tab (for example from the Cookie request header in developer tools). "
+                "Shelfmark sends them only to configured Z-Library mirrors."
+            ),
+            placeholder="remix_userid=...; remix_userkey=...",
+        ),
         HeadingField(
             key="source_priority_heading",
             title="Source Priority",
@@ -1813,7 +1829,7 @@ def download_source_settings() -> list[SettingsField]:
         OrderableListField(
             key="SOURCE_PRIORITY",
             label="Slow downloads",
-            description="Fallback sources, may have waiting. Requires bypasser. Drag to reorder.",
+            description="Fallback sources, may have waiting or need credentials. Drag to reorder.",
             options=_get_slow_source_options,
             default=_get_slow_source_defaults(),
         ),
@@ -2081,7 +2097,7 @@ def mirror_settings() -> list[SettingsField]:
         TagListField(
             key="ZLIB_MIRROR_URLS",
             label="Z-Library",
-            description="Only the first mirror in the list is used.",
+            description="Mirrors are tried in the order you add them until one works.",
             placeholder="https://your-zlibrary-mirror.example",
         ),
         # === WELIB ===

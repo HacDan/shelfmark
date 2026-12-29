@@ -42,7 +42,7 @@ def test_direct_download_source_is_unavailable_without_aa_mirrors(monkeypatch):
         source.get_record("md5-abc")
 
 
-def test_direct_download_explains_welib_and_oceanofpdf_requirement_when_only_zlib_is_configured(
+def test_direct_download_explains_session_requirement_when_only_zlib_is_configured(
     monkeypatch,
 ):
     monkeypatch.setattr(config, "get", _fake_config_get({"DIRECT_DOWNLOAD_ENABLED": True}))
@@ -60,9 +60,31 @@ def test_direct_download_explains_welib_and_oceanofpdf_requirement_when_only_zli
 
     with pytest.raises(
         SearchUnavailableError,
-        match="Welib or OceanofPDF mirror URL.*WELIB_SESSION",
+        match="Welib, Z-Library or OceanofPDF mirror URL.*session cookies",
     ):
         source.search(SimpleNamespace(), SimpleNamespace())
+
+
+def test_direct_download_is_available_with_only_zlib_configured_and_session(monkeypatch):
+    monkeypatch.setattr(
+        config,
+        "get",
+        _fake_config_get(
+            {
+                "DIRECT_DOWNLOAD_ENABLED": True,
+                "ZLIB_SESSION": "remix_userid=1; remix_userkey=key",
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        mirrors,
+        "_get_config",
+        lambda: {"ZLIB_MIRROR_URLS": ["https://z-library.sk"]},
+    )
+
+    source = DirectDownloadSource()
+
+    assert source.is_available() is True
 
 
 def test_direct_download_source_is_available_when_enabled_and_configured(monkeypatch):

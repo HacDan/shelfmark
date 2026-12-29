@@ -408,13 +408,14 @@ def test_download_source_settings_include_distant_path_language_toggle():
     assert "distant path" in toggle_field.description.lower()
 
 
-def test_download_source_settings_expose_only_welib_session_cookie():
+def test_download_source_settings_expose_session_cookies_without_download_token():
     from shelfmark.config.settings import download_source_settings
 
     fields = download_source_settings()
     fields_by_key = {getattr(field, "key", None): field for field in fields}
 
     assert fields_by_key["WELIB_SESSION"].get_field_type() == "PasswordField"
+    assert fields_by_key["ZLIB_SESSION"].get_field_type() == "PasswordField"
     assert "WELIB_DOWNLOAD_TOKEN" not in fields_by_key
 
 
@@ -436,6 +437,63 @@ def test_welib_slow_source_option_unlocks_with_session_without_bypass(monkeypatc
 
     assert options["welib"]["isLocked"] is False
     assert options["welib"]["disabledReason"] is None
+
+
+def test_zlib_slow_source_option_locks_without_valid_session_or_bypass(monkeypatch):
+    from shelfmark.config.settings import _get_slow_source_options
+
+    def _fake_get(key: str, default=None, user_id=None):
+        del user_id
+        values = {"USE_CF_BYPASS": False, "ZLIB_SESSION": "remix_userid=only"}
+        return values.get(key, default)
+
+    monkeypatch.setattr("shelfmark.core.config.config.get", _fake_get)
+    monkeypatch.setattr("shelfmark.core.mirrors.has_zlib_mirror_configuration", lambda: True)
+
+    options = {option["id"]: option for option in _get_slow_source_options()}
+
+    assert options["zlib"]["isLocked"] is True
+    assert options["zlib"]["disabledReason"] == (
+        "Set the Z-Library session cookie (ZLIB_SESSION) or enable Cloudflare bypass"
+    )
+    assert options["zlib"]["label"] == "Z-Library"
+
+
+def test_zlib_slow_source_option_unlocks_for_legacy_bypass_without_session(monkeypatch):
+    from shelfmark.config.settings import _get_slow_source_options
+
+    def _fake_get(key: str, default=None, user_id=None):
+        del user_id
+        values = {"USE_CF_BYPASS": True, "ZLIB_SESSION": ""}
+        return values.get(key, default)
+
+    monkeypatch.setattr("shelfmark.core.config.config.get", _fake_get)
+    monkeypatch.setattr("shelfmark.core.mirrors.has_zlib_mirror_configuration", lambda: True)
+
+    options = {option["id"]: option for option in _get_slow_source_options()}
+
+    assert options["zlib"]["isLocked"] is False
+    assert options["zlib"]["disabledReason"] is None
+
+
+def test_zlib_slow_source_option_unlocks_with_session_without_bypass(monkeypatch):
+    from shelfmark.config.settings import _get_slow_source_options
+
+    def _fake_get(key: str, default=None, user_id=None):
+        del user_id
+        values = {
+            "USE_CF_BYPASS": False,
+            "ZLIB_SESSION": "remix_userid=1; remix_userkey=key",
+        }
+        return values.get(key, default)
+
+    monkeypatch.setattr("shelfmark.core.config.config.get", _fake_get)
+    monkeypatch.setattr("shelfmark.core.mirrors.has_zlib_mirror_configuration", lambda: True)
+
+    options = {option["id"]: option for option in _get_slow_source_options()}
+
+    assert options["zlib"]["isLocked"] is False
+    assert options["zlib"]["disabledReason"] is None
 
 
 def test_fast_source_options_lock_entries_without_mirror_or_donator_requirements(monkeypatch):

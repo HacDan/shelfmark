@@ -369,7 +369,7 @@ def get_release_source_selection_fields() -> list[SettingsField]:
                 {
                     "value": "direct_download",
                     "label": "Direct Download",
-                    "description": "Configure Welib or OceanofPDF mirrors for direct ebook downloads.",
+                    "description": "Configure Welib, Z-Library or OceanofPDF mirrors for direct ebook downloads.",
                 },
                 {
                     "value": "prowlarr",
@@ -399,14 +399,18 @@ def get_direct_download_setup_fields() -> list[SettingsField]:
             key="direct_download_setup_onboarding_heading",
             title="Direct Download Setup",
             description=(
-                "Add a Welib or OceanofPDF mirror URL to enable Direct Download. Welib also "
-                "needs its session cookie from a Welib browser tab. You can change these "
-                "later in Settings."
+                "Add a Welib, Z-Library or OceanofPDF mirror URL to enable Direct Download. "
+                "Welib and Z-Library also need session cookies from a signed-in browser tab. "
+                "You can change these later in Settings."
             ),
         )
     ]
-    fields.extend(_get_fields_from_tab("download_sources", ["WELIB_SESSION"]))
-    fields.extend(_get_fields_from_tab("mirrors", ["WELIB_MIRROR_URLS", "OCEANOFPDF_MIRROR_URLS"]))
+    fields.extend(_get_fields_from_tab("download_sources", ["WELIB_SESSION", "ZLIB_SESSION"]))
+    fields.extend(
+        _get_fields_from_tab(
+            "mirrors", ["WELIB_MIRROR_URLS", "ZLIB_MIRROR_URLS", "OCEANOFPDF_MIRROR_URLS"]
+        )
+    )
     return fields
 
 

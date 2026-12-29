@@ -3236,8 +3236,9 @@ Filter DNB results by Default Book Languages: each user's own setting, else the 
 | `DIRECT_DOWNLOAD_LANGUAGE_FROM_PATH` | When language metadata is missing or unknown, parse the distant path (file path shown in search results) for language tags like [BD FR] or [En]. Also enables local language filtering so lgli files without AA language metadata are not excluded before the distant path can be checked. | boolean | `false` |
 | `AA_DONATOR_KEY` | Enables fast download access on AA. Get this from your donator account page. | string (secret) | _none_ |
 | `WELIB_SESSION` | Paste the session cookie value from a Welib browser tab. Shelfmark sends this cookie only to configured Welib mirrors. Welib searches and downloads directly; add a Welib mirror in Mirrors. | string (secret) | _none_ |
+| `ZLIB_SESSION` | Paste the remix_userid and remix_userkey cookies from a signed-in Z-Library browser tab (for example from the Cookie request header in developer tools). Shelfmark sends them only to configured Z-Library mirrors. | string (secret) | _none_ |
 | `FAST_SOURCES_DISPLAY` | Always tried first, no waiting or bypass required. | JSON array | _see UI for defaults_ |
-| `SOURCE_PRIORITY` | Fallback sources, may have waiting. Requires bypasser. Drag to reorder. | JSON array | _see UI for defaults_ |
+| `SOURCE_PRIORITY` | Fallback sources, may have waiting or need credentials. Drag to reorder. | JSON array | _see UI for defaults_ |
 | `MAX_RETRY` | Maximum retry attempts for failed downloads. | number | `10` |
 | `DEFAULT_SLEEP` | Wait time between download retry attempts. | number | `5` |
 | `RELEASE_SEARCH_TIMEOUT` | How long one release search may run before it gives up and reports why. A first search on a cold start pays for a browser solve, so leave room for one. If you use a reverse proxy, its read timeout should be at least this high or it will cut the search off with a 504 first. | number | `300` |
@@ -3290,6 +3291,15 @@ Paste the session cookie value from a Welib browser tab. Shelfmark sends this co
 - **Type:** string (secret)
 - **Default:** _none_
 
+#### `ZLIB_SESSION`
+
+**Z-Library Session Cookie**
+
+Paste the remix_userid and remix_userkey cookies from a signed-in Z-Library browser tab (for example from the Cookie request header in developer tools). Shelfmark sends them only to configured Z-Library mirrors.
+
+- **Type:** string (secret)
+- **Default:** _none_
+
 #### `FAST_SOURCES_DISPLAY`
 
 **Fast downloads**
@@ -3303,7 +3313,7 @@ Always tried first, no waiting or bypass required.
 
 **Slow downloads**
 
-Fallback sources, may have waiting. Requires bypasser. Drag to reorder.
+Fallback sources, may have waiting or need credentials. Drag to reorder.
 
 - **Type:** JSON array
 - **Default:** _see UI for defaults_
@@ -3512,7 +3522,7 @@ Keep Chrome's sandbox on in the built-in bypasser. The container must be created
 | `AA_BASE_URL` | Select Auto to try mirrors from your list on startup and fail over on errors. Choosing a specific mirror pins Shelfmark to that URL. | string (choice) | `auto` |
 | `AA_MIRROR_URLS` | List the Anna's Archive mirror URLs you want Shelfmark to use. Type a URL and press Enter to add it. Order matters when Auto is selected. | string (comma-separated) | _empty list_ |
 | `LIBGEN_MIRROR_URLS` | Mirrors are tried in the order you add them until one works. | string (comma-separated) | _empty list_ |
-| `ZLIB_MIRROR_URLS` | Only the first mirror in the list is used. | string (comma-separated) | _empty list_ |
+| `ZLIB_MIRROR_URLS` | Mirrors are tried in the order you add them until one works. | string (comma-separated) | _empty list_ |
 | `WELIB_MIRROR_URLS` | Searches and downloads directly, without Anna's Archive. Mirrors are tried in the order you add them until one works. The site is behind hCaptcha, so set WELIB_SESSION and enable the bypass. | string (comma-separated) | _empty list_ |
 | `OCEANOFPDF_MIRROR_URLS` | Searches and downloads directly, without Anna's Archive. Mirrors are tried in the order you add them until one works. The site is behind Cloudflare, so the bypass must be enabled. | string (comma-separated) | _empty list_ |
 
@@ -3551,7 +3561,7 @@ Mirrors are tried in the order you add them until one works.
 
 **Z-Library**
 
-Only the first mirror in the list is used.
+Mirrors are tried in the order you add them until one works.
 
 - **Type:** string (comma-separated)
 - **Default:** _empty list_
