@@ -28,7 +28,8 @@ logger = setup_logger(__name__)
 _API_BASE = "https://api.ninetile.io"
 _REQUEST_TIMEOUT = (10, 30)
 _POLL_INTERVAL_SECONDS = 3.0
-_DEFAULT_TIMEOUT_SECONDS = 120.0
+# Keep this short so a stuck solve falls back to the browser window quickly.
+_DEFAULT_TIMEOUT_SECONDS = 30.0
 _TERMINAL_STATUSES = frozenset({"failed", "cancelled", "expired"})
 
 

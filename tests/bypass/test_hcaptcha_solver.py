@@ -60,6 +60,10 @@ def test_solver_is_disabled_without_an_api_key(monkeypatch):
     assert hcaptcha_solver.solve_hcaptcha("https://welib.gl/verify_captcha", "site-key") is None
 
 
+def test_default_solver_timeout_is_short():
+    assert hcaptcha_solver._DEFAULT_TIMEOUT_SECONDS == 30.0
+
+
 def test_ninetile_solves_after_polling_and_returns_token_and_user_agent(monkeypatch):
     _configure(monkeypatch)
     session = FakeSession(
