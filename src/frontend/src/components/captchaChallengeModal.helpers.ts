@@ -11,6 +11,13 @@ interface CaptchaClickPoint {
   y: number;
 }
 
+export interface CaptchaDragPoint {
+  start_x: number;
+  start_y: number;
+  end_x: number;
+  end_y: number;
+}
+
 interface CaptchaClickRect {
   left: number;
   top: number;
@@ -70,6 +77,34 @@ export const normalizeCaptchaClick = (
     y: Math.min(1, Math.max(0, (clientY - rect.top) / rect.height)),
   };
 };
+
+export const normalizeCaptchaDrag = (
+  startClientX: number,
+  startClientY: number,
+  endClientX: number,
+  endClientY: number,
+  rect: CaptchaClickRect,
+): CaptchaDragPoint | null => {
+  const start = normalizeCaptchaClick(startClientX, startClientY, rect);
+  const end = normalizeCaptchaClick(endClientX, endClientY, rect);
+  if (!start || !end) {
+    return null;
+  }
+  return {
+    start_x: start.x,
+    start_y: start.y,
+    end_x: end.x,
+    end_y: end.y,
+  };
+};
+
+export const isCaptchaDragGesture = (
+  startClientX: number,
+  startClientY: number,
+  endClientX: number,
+  endClientY: number,
+  thresholdPx = 6,
+): boolean => Math.hypot(endClientX - startClientX, endClientY - startClientY) >= thresholdPx;
 
 export const getCaptchaErrorStatus = (error: unknown): number | undefined => {
   if (typeof error !== 'object' || error === null || !('status' in error)) {

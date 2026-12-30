@@ -125,6 +125,23 @@ class CaptchaRelayManager:
             return True
         return actor_user_id is not None and challenge.owner_user_id == actor_user_id
 
+    def _prune_expired_locked(self, now: float) -> list[_Challenge]:
+        """Remove and return challenges past their expiry. Caller holds ``_lock``."""
+        expired = [
+            challenge for challenge in self._challenges.values() if challenge.expires_at <= now
+        ]
+        for challenge in expired:
+            del self._challenges[challenge.id]
+        return expired
+
+    def _emit_closed(self, challenges: list[_Challenge], reason: str) -> None:
+        for challenge in challenges:
+            self._emit(
+                challenge.owner_user_id,
+                CAPTCHA_CLOSED_EVENT,
+                {"id": challenge.id, "reason": reason},
+            )
+
     @staticmethod
     def _payload(challenge: _Challenge) -> dict[str, Any]:
         return {
@@ -157,31 +174,33 @@ class CaptchaRelayManager:
             command_sink=command_sink,
         )
         with self._lock:
+            expired = self._prune_expired_locked(now)
             self._challenges[challenge_id] = challenge
+        self._emit_closed(expired, "expired")
         self._emit(owner_user_id, CAPTCHA_CHALLENGE_EVENT, self._payload(challenge))
         logger.info("Captcha challenge %s opened for user %s", challenge_id, owner_user_id)
 
     def update_challenge(self, challenge_id: str, image: str) -> None:
         with self._lock:
+            expired = self._prune_expired_locked(time.time())
             challenge = self._challenges.get(challenge_id)
-            if challenge is None:
-                return
-            challenge.image = image
-            challenge.revision += 1
-            payload = self._payload(challenge)
-            owner_user_id = challenge.owner_user_id
-        self._emit(owner_user_id, CAPTCHA_CHALLENGE_EVENT, payload)
+            payload = None
+            owner_user_id: int | None = None
+            if challenge is not None:
+                challenge.image = image
+                challenge.revision += 1
+                payload = self._payload(challenge)
+                owner_user_id = challenge.owner_user_id
+        self._emit_closed(expired, "expired")
+        if payload is not None:
+            self._emit(owner_user_id, CAPTCHA_CHALLENGE_EVENT, payload)
 
     def close_challenge(self, challenge_id: str, reason: str) -> None:
         with self._lock:
             challenge = self._challenges.pop(challenge_id, None)
         if challenge is None:
             return
-        self._emit(
-            challenge.owner_user_id,
-            CAPTCHA_CLOSED_EVENT,
-            {"id": challenge_id, "reason": reason},
-        )
+        self._emit_closed([challenge], reason)
         logger.info("Captcha challenge %s closed (%s)", challenge_id, reason)
 
     def submit_click(
@@ -195,14 +214,56 @@ class CaptchaRelayManager:
     ) -> str:
         """Queue a normalized click for a challenge. Returns ok/not_found/forbidden."""
         with self._lock:
+            expired = self._prune_expired_locked(time.time())
             challenge = self._challenges.get(challenge_id)
+            sink = None
             if challenge is None:
-                return "not_found"
-            if not self._allowed(challenge, actor_user_id, is_admin):
-                return "forbidden"
-            sink = challenge.command_sink
-        sink({"type": "click", "x": x, "y": y})
-        return "ok"
+                result = "not_found"
+            elif not self._allowed(challenge, actor_user_id, is_admin):
+                result = "forbidden"
+            else:
+                result = "ok"
+                sink = challenge.command_sink
+        self._emit_closed(expired, "expired")
+        if sink is not None:
+            sink({"type": "click", "x": x, "y": y})
+        return result
+
+    def submit_drag(
+        self,
+        challenge_id: str,
+        start_x: float,
+        start_y: float,
+        end_x: float,
+        end_y: float,
+        *,
+        actor_user_id: int | None,
+        is_admin: bool,
+    ) -> str:
+        """Queue a normalized drag for a challenge. Returns ok/not_found/forbidden."""
+        with self._lock:
+            expired = self._prune_expired_locked(time.time())
+            challenge = self._challenges.get(challenge_id)
+            sink = None
+            if challenge is None:
+                result = "not_found"
+            elif not self._allowed(challenge, actor_user_id, is_admin):
+                result = "forbidden"
+            else:
+                result = "ok"
+                sink = challenge.command_sink
+        self._emit_closed(expired, "expired")
+        if sink is not None:
+            sink(
+                {
+                    "type": "drag",
+                    "start_x": start_x,
+                    "start_y": start_y,
+                    "end_x": end_x,
+                    "end_y": end_y,
+                }
+            )
+        return result
 
     def cancel_challenge(
         self,
@@ -213,34 +274,40 @@ class CaptchaRelayManager:
     ) -> str:
         """Stop showing a challenge and tell the bypasser to give up."""
         with self._lock:
+            expired = self._prune_expired_locked(time.time())
             challenge = self._challenges.get(challenge_id)
+            sink = None
+            owner_user_id: int | None = None
             if challenge is None:
-                return "not_found"
-            if not self._allowed(challenge, actor_user_id, is_admin):
-                return "forbidden"
-            self._challenges.pop(challenge_id, None)
-            sink = challenge.command_sink
-            owner_user_id = challenge.owner_user_id
-        self._emit(
-            owner_user_id, CAPTCHA_CLOSED_EVENT, {"id": challenge_id, "reason": "cancelled"}
-        )
+                result = "not_found"
+            elif not self._allowed(challenge, actor_user_id, is_admin):
+                result = "forbidden"
+            else:
+                self._challenges.pop(challenge_id, None)
+                result = "ok"
+                sink = challenge.command_sink
+                owner_user_id = challenge.owner_user_id
+        self._emit_closed(expired, "expired")
+        if sink is None:
+            return result
+        self._emit(owner_user_id, CAPTCHA_CLOSED_EVENT, {"id": challenge_id, "reason": "cancelled"})
         with suppress(Exception):
             sink({"type": "cancel"})
-        return "ok"
+        return result
 
-    def pending_for(
-        self, *, actor_user_id: int | None, is_admin: bool
-    ) -> list[dict[str, Any]]:
+    def pending_for(self, *, actor_user_id: int | None, is_admin: bool) -> list[dict[str, Any]]:
         """Challenges that should be shown to a connection that just came online."""
         now = time.time()
         with self._lock:
+            expired = self._prune_expired_locked(now)
             challenges = sorted(self._challenges.values(), key=lambda item: item.created_at)
-            return [
+            payloads = [
                 self._payload(challenge)
                 for challenge in challenges
-                if challenge.expires_at > now
-                and self._allowed(challenge, actor_user_id, is_admin)
+                if self._allowed(challenge, actor_user_id, is_admin)
             ]
+        self._emit_closed(expired, "expired")
+        return payloads
 
     def has_clients(self, owner_user_id: int | None) -> bool:
         """Whether a window is connected that can show this owner's challenge.
@@ -289,9 +356,7 @@ class ClientWait:
         if self._missing_since is None:
             self._missing_since = now
             return False
-        grace = (
-            CAPTCHA_CLIENT_WAIT_SECONDS if self._grace_seconds is None else self._grace_seconds
-        )
+        grace = CAPTCHA_CLIENT_WAIT_SECONDS if self._grace_seconds is None else self._grace_seconds
         if now - self._missing_since >= grace:
             self._expired = True
         return self._expired
@@ -378,7 +443,7 @@ class FileChallengeChannel:
             return None
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except OSError, ValueError:
             return None
         self._command_seq += 1
         with suppress(OSError):
@@ -418,7 +483,7 @@ class FileRelayParent:
                 break
             try:
                 event = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 break
             self._event_seq += 1
             with suppress(OSError):

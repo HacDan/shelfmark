@@ -1383,6 +1383,55 @@ def test_interactive_hcaptcha_relays_clicks_and_pushes_fresh_images(monkeypatch)
     assert channel.closed == "solved"
 
 
+def test_interactive_hcaptcha_relays_drags_and_pushes_fresh_images(monkeypatch):
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+    from shelfmark.bypass.captcha_relay import InteractionContext
+
+    channel = _FakeRelayChannel(
+        commands=[
+            {"type": "drag", "start_x": 0.2, "start_y": 0.3, "end_x": 0.7, "end_y": 0.8},
+        ]
+    )
+    drags = []
+    state = {"solved": False}
+
+    async def fake_capture(_page):
+        return "image-1"
+
+    async def fake_drag(_page, start_x, start_y, end_x, end_y):
+        drags.append((start_x, start_y, end_x, end_y))
+        state["solved"] = True
+        return True
+
+    async def fake_bypassed(_page):
+        return state["solved"]
+
+    async def fake_visible(_page):
+        return True
+
+    async def fake_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(internal_bypasser, "_relay_channel_for", lambda _interaction: channel)
+    monkeypatch.setattr(internal_bypasser, "_capture_hcaptcha_challenge_image", fake_capture)
+    monkeypatch.setattr(internal_bypasser, "_drag_hcaptcha_challenge", fake_drag)
+    monkeypatch.setattr(internal_bypasser, "_is_bypassed", fake_bypassed)
+    monkeypatch.setattr(internal_bypasser, "_has_visible_hcaptcha_challenge", fake_visible)
+    monkeypatch.setattr(internal_bypasser.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(captcha_relay.manager, "has_clients", lambda _owner: True)
+
+    result = asyncio.run(
+        internal_bypasser._solve_hcaptcha_interactive(
+            SimpleNamespace(), "welib.gl", None, InteractionContext(user_id=7, enabled=True)
+        )
+    )
+
+    assert result is True
+    assert drags == [(0.2, 0.3, 0.7, 0.8)]
+    assert channel.opened == ("welib.gl", "image-1")
+    assert channel.closed == "solved"
+
+
 def test_interactive_hcaptcha_cancel_command_stops_the_bypass(monkeypatch):
     import shelfmark.bypass.internal_bypasser as internal_bypasser
     from shelfmark.bypass import ChallengeNotSolvedError
@@ -1749,7 +1798,13 @@ def test_capture_hcaptcha_challenge_image_clips_in_document_coordinates(monkeypa
     assert result == "data:image/png;base64,QUJD"
     assert captured["format_"] == "png"
     assert captured["capture_beyond_viewport"] is False
-    assert captured["clip"].kwargs == {"x": 120.0, "y": 80.0, "width": 400.0, "height": 600.0, "scale": 1}
+    assert captured["clip"].kwargs == {
+        "x": 120.0,
+        "y": 80.0,
+        "width": 400.0,
+        "height": 600.0,
+        "scale": 1,
+    }
 
 
 def test_click_hcaptcha_challenge_maps_fractions_to_viewport_pixels(monkeypatch):
@@ -1796,3 +1851,58 @@ def test_click_hcaptcha_challenge_maps_fractions_to_viewport_pixels(monkeypatch)
     ]
     assert all(event[1]["x"] == 200.0 and event[1]["y"] == 500.0 for event in sent)
     assert [event[1]["buttons"] for event in sent[1:]] == [1, 0]
+
+
+def test_drag_hcaptcha_challenge_maps_fractions_and_sends_press_moves_release(monkeypatch):
+    import mycdp.input_ as cdp_input
+
+    import shelfmark.bypass.internal_bypasser as internal_bypasser
+
+    rect = {
+        "left": 100.0,
+        "top": 50.0,
+        "width": 400.0,
+        "height": 600.0,
+        "viewportWidth": 1280,
+        "viewportHeight": 800,
+        "scrollX": 0.0,
+        "scrollY": 0.0,
+    }
+    sent = []
+
+    class FakePage:
+        async def bring_to_front(self):
+            return None
+
+        async def send(self, event):
+            sent.append(event)
+
+    async def fake_prepare(_page):
+        return rect
+
+    async def fake_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(internal_bypasser, "_prepare_hcaptcha_challenge", fake_prepare)
+    monkeypatch.setattr(internal_bypasser.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(cdp_input, "dispatch_mouse_event", lambda **kwargs: ("mouse", kwargs))
+
+    fake_page = FakePage()
+    assert (
+        asyncio.run(internal_bypasser._drag_hcaptcha_challenge(fake_page, 0.25, 0.75, 0.75, 0.25))
+        is True
+    )
+
+    assert len(sent) == 1 + 1 + internal_bypasser._HCAPTCHA_DRAG_STEPS + 1
+    assert sent[0][1]["type_"] == "mouseMoved"
+    assert sent[1][1]["type_"] == "mousePressed"
+    assert all(event[1]["type_"] == "mouseMoved" for event in sent[2:-1])
+    assert sent[-1][1]["type_"] == "mouseReleased"
+    assert (sent[0][1]["x"], sent[0][1]["y"]) == (200.0, 500.0)
+    assert (sent[-1][1]["x"], sent[-1][1]["y"]) == (400.0, 200.0)
+    assert sent[1][1]["buttons"] == 1
+    assert all(
+        event[1]["buttons"] == 1 and event[1]["button"] == cdp_input.MouseButton.LEFT
+        for event in sent[2:-1]
+    )
+    assert sent[-1][1]["buttons"] == 0

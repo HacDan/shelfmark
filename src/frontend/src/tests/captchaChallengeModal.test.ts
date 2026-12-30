@@ -4,7 +4,9 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   getCaptchaErrorMessage,
   getCaptchaErrorStatus,
+  isCaptchaDragGesture,
   normalizeCaptchaClick,
+  normalizeCaptchaDrag,
   removeCaptchaChallenge,
   subscribeToCaptchaEvents,
   upsertCaptchaChallenge,
@@ -92,6 +94,44 @@ describe('normalizeCaptchaClick', () => {
     expect(normalizeCaptchaClick(10, 10, { ...rect, width: 0 })).toBeNull();
     expect(normalizeCaptchaClick(10, 10, { ...rect, height: 0 })).toBeNull();
     expect(normalizeCaptchaClick(10, 10, { ...rect, height: Number.NaN })).toBeNull();
+  });
+});
+
+describe('normalizeCaptchaDrag', () => {
+  const rect = { left: 10, top: 20, width: 200, height: 100 };
+
+  it('maps a drag to normalized start and end coordinates', () => {
+    expect(normalizeCaptchaDrag(60, 45, 160, 95, rect)).toEqual({
+      start_x: 0.25,
+      start_y: 0.25,
+      end_x: 0.75,
+      end_y: 0.75,
+    });
+  });
+
+  it('clamps drag coordinates to the image bounds', () => {
+    expect(normalizeCaptchaDrag(-100, -100, 1000, 1000, rect)).toEqual({
+      start_x: 0,
+      start_y: 0,
+      end_x: 1,
+      end_y: 1,
+    });
+  });
+
+  it('ignores drags when the image has no visible size', () => {
+    expect(normalizeCaptchaDrag(10, 10, 20, 20, { ...rect, width: 0 })).toBeNull();
+    expect(normalizeCaptchaDrag(10, 10, 20, 20, { ...rect, height: 0 })).toBeNull();
+  });
+});
+
+describe('isCaptchaDragGesture', () => {
+  it('treats movement under the threshold as a click', () => {
+    expect(isCaptchaDragGesture(10, 10, 15, 12, 6)).toBe(false);
+  });
+
+  it('treats movement at or above the threshold as a drag', () => {
+    expect(isCaptchaDragGesture(10, 10, 16, 10, 6)).toBe(true);
+    expect(isCaptchaDragGesture(10, 10, 40, 50, 6)).toBe(true);
   });
 });
 

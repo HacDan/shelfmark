@@ -155,6 +155,20 @@ def test_download_settings_destination_test_buttons_exist():
     assert audiobook_button.universal_only is True
 
 
+def test_cloudflare_bypass_settings_expose_optional_hcaptcha_solver():
+    from shelfmark.config.settings import cloudflare_bypass_settings
+
+    fields = cloudflare_bypass_settings()
+    by_key = {getattr(field, "key", None): field for field in fields}
+    api_key = by_key["HCAPTCHA_SOLVER_API_KEY"]
+
+    assert api_key.label == "Ninetile API Key"
+    assert api_key.get_field_type() == "PasswordField"
+    assert api_key.default is None
+    assert api_key.requires_restart is True
+    assert api_key.show_when == {"field": "USE_CF_BYPASS", "value": True}
+
+
 def test_download_settings_naming_templates_use_wrapped_custom_component():
     from shelfmark.config.settings import download_settings
 
@@ -408,13 +422,14 @@ def test_download_source_settings_include_distant_path_language_toggle():
     assert "distant path" in toggle_field.description.lower()
 
 
-def test_download_source_settings_expose_session_cookies_without_download_token():
+def test_download_source_settings_expose_welib_credentials_without_download_token():
     from shelfmark.config.settings import download_source_settings
 
     fields = download_source_settings()
     fields_by_key = {getattr(field, "key", None): field for field in fields}
 
     assert fields_by_key["WELIB_SESSION"].get_field_type() == "PasswordField"
+    assert fields_by_key["WELIB_SECRET_KEY"].get_field_type() == "PasswordField"
     assert fields_by_key["ZLIB_SESSION"].get_field_type() == "PasswordField"
     assert "WELIB_DOWNLOAD_TOKEN" not in fields_by_key
 

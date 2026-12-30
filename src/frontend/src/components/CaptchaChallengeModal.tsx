@@ -1,16 +1,24 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { createPortal } from 'react-dom';
 
 import { useSocket } from '../contexts/SocketContext';
 import { useBodyScrollLock } from '../hooks/useBodyScrollLock';
 import { useDialogFocus } from '../hooks/useDialogFocus';
 import { useEscapeKey } from '../hooks/useEscapeKey';
-import { cancelCaptchaChallenge, sendCaptchaClick } from '../services/api';
+import { cancelCaptchaChallenge, sendCaptchaClick, sendCaptchaDrag } from '../services/api';
 import type { CaptchaChallenge } from '../types';
 import {
   getCaptchaErrorMessage,
   getCaptchaErrorStatus,
+  isCaptchaDragGesture,
   normalizeCaptchaClick,
+  normalizeCaptchaDrag,
   removeCaptchaChallenge,
   subscribeToCaptchaEvents,
   upsertCaptchaChallenge,
@@ -21,15 +29,26 @@ import {
 // arrives (for example the page navigated), release the picture after this long so
 // the user can try again or cancel.
 const CLICK_REPLY_TIMEOUT_MS = 4000;
+// A drag takes longer through the helper relay and the next screenshot capture.
+const DRAG_REPLY_TIMEOUT_MS = 8000;
+// Movement below this many CSS pixels is a click on the image, not a drag.
+const DRAG_THRESHOLD_PX = 6;
 
 export const CaptchaChallengeModal = () => {
   const { socket } = useSocket();
   const [challenges, setChallenges] = useState<CaptchaChallenge[]>([]);
   const [sending, setSending] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const busyTimerRef = useRef<number | null>(null);
   const pendingChallengeIdRef = useRef<string | null>(null);
+  const dragStartRef = useRef<{
+    challengeId: string;
+    pointerId: number;
+    clientX: number;
+    clientY: number;
+  } | null>(null);
 
   const active = challenges[0] ?? null;
   const activeId = active?.id ?? null;
@@ -65,6 +84,8 @@ export const CaptchaChallengeModal = () => {
   useEffect(() => {
     clearPendingClick();
     setCancelling(false);
+    setDragging(false);
+    dragStartRef.current = null;
     setError(null);
     return clearPendingClick;
   }, [activeId, clearPendingClick]);
@@ -97,42 +118,121 @@ export const CaptchaChallengeModal = () => {
 
   const dialogFocus = useDialogFocus();
 
-  const handleImageClick = async (event: MouseEvent<HTMLImageElement>) => {
-    if (!active || sending || cancelling) {
+  const runCaptchaAction = useCallback(
+    async (
+      challengeId: string,
+      action: () => Promise<void>,
+      timeoutMs = CLICK_REPLY_TIMEOUT_MS,
+    ) => {
+      setSending(true);
+      setError(null);
+      pendingChallengeIdRef.current = challengeId;
+      if (busyTimerRef.current !== null) {
+        window.clearTimeout(busyTimerRef.current);
+      }
+      busyTimerRef.current = window.setTimeout(() => {
+        busyTimerRef.current = null;
+        pendingChallengeIdRef.current = null;
+        setSending(false);
+      }, timeoutMs);
+
+      try {
+        await action();
+      } catch (caught) {
+        clearPendingClick();
+        if (getCaptchaErrorStatus(caught) === 404) {
+          setChallenges((previous) => removeCaptchaChallenge(previous, { id: challengeId }));
+          return;
+        }
+        setError(getCaptchaErrorMessage(caught, 'Could not send the action. Try again.'));
+      }
+    },
+    [clearPendingClick],
+  );
+
+  const handleImagePointerDown = (event: ReactPointerEvent<HTMLImageElement>) => {
+    if (!active || sending || cancelling || event.button !== 0) {
       return;
     }
-    const point = normalizeCaptchaClick(
-      event.clientX,
-      event.clientY,
-      event.currentTarget.getBoundingClientRect(),
-    );
+    dragStartRef.current = {
+      challengeId: active.id,
+      pointerId: event.pointerId,
+      clientX: event.clientX,
+      clientY: event.clientY,
+    };
+    if (typeof event.currentTarget.setPointerCapture === 'function') {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    }
+  };
+
+  const handleImagePointerMove = (event: ReactPointerEvent<HTMLImageElement>) => {
+    const start = dragStartRef.current;
+    if (!start || start.pointerId !== event.pointerId || dragging) {
+      return;
+    }
+    if (
+      isCaptchaDragGesture(
+        start.clientX,
+        start.clientY,
+        event.clientX,
+        event.clientY,
+        DRAG_THRESHOLD_PX,
+      )
+    ) {
+      setDragging(true);
+    }
+  };
+
+  const handleImagePointerCancel = (event: ReactPointerEvent<HTMLImageElement>) => {
+    if (dragStartRef.current?.pointerId === event.pointerId) {
+      dragStartRef.current = null;
+      setDragging(false);
+    }
+  };
+
+  const handleImagePointerUp = (event: ReactPointerEvent<HTMLImageElement>) => {
+    const start = dragStartRef.current;
+    if (!start || start.pointerId !== event.pointerId) {
+      return;
+    }
+    dragStartRef.current = null;
+    setDragging(false);
+    if (!active || start.challengeId !== active.id || sending || cancelling) {
+      return;
+    }
+    const rect = event.currentTarget.getBoundingClientRect();
+    const challengeId = active.id;
+    if (
+      isCaptchaDragGesture(
+        start.clientX,
+        start.clientY,
+        event.clientX,
+        event.clientY,
+        DRAG_THRESHOLD_PX,
+      )
+    ) {
+      const drag = normalizeCaptchaDrag(
+        start.clientX,
+        start.clientY,
+        event.clientX,
+        event.clientY,
+        rect,
+      );
+      if (!drag) {
+        return;
+      }
+      void runCaptchaAction(
+        challengeId,
+        () => sendCaptchaDrag(challengeId, drag.start_x, drag.start_y, drag.end_x, drag.end_y),
+        DRAG_REPLY_TIMEOUT_MS,
+      );
+      return;
+    }
+    const point = normalizeCaptchaClick(event.clientX, event.clientY, rect);
     if (!point) {
       return;
     }
-    const { x, y } = point;
-    const challengeId = active.id;
-    setSending(true);
-    setError(null);
-    pendingChallengeIdRef.current = challengeId;
-    if (busyTimerRef.current !== null) {
-      window.clearTimeout(busyTimerRef.current);
-    }
-    busyTimerRef.current = window.setTimeout(() => {
-      busyTimerRef.current = null;
-      pendingChallengeIdRef.current = null;
-      setSending(false);
-    }, CLICK_REPLY_TIMEOUT_MS);
-
-    try {
-      await sendCaptchaClick(challengeId, x, y);
-    } catch (caught) {
-      clearPendingClick();
-      if (getCaptchaErrorStatus(caught) === 404) {
-        setChallenges((previous) => removeCaptchaChallenge(previous, { id: challengeId }));
-        return;
-      }
-      setError(getCaptchaErrorMessage(caught, 'Could not send the click. Try again.'));
-    }
+    void runCaptchaAction(challengeId, () => sendCaptchaClick(challengeId, point.x, point.y));
   };
 
   if (!active) {
@@ -141,6 +241,20 @@ export const CaptchaChallengeModal = () => {
 
   const host = active.host.trim() || 'the site';
   const titleId = 'captcha-challenge-modal-title';
+  let imageCursorClass = 'cursor-grab';
+  if (dragging) {
+    imageCursorClass = 'cursor-grabbing';
+  } else if (sending || cancelling) {
+    imageCursorClass = 'cursor-wait opacity-90';
+  }
+  let statusText = '';
+  if (cancelling) {
+    statusText = 'Cancelling...';
+  } else if (sending) {
+    statusText = 'Sending...';
+  } else if (dragging) {
+    statusText = 'Release to send the drag.';
+  }
 
   const modal = (
     // Above every other dialog and the toast stack, including the release modal that
@@ -187,19 +301,23 @@ export const CaptchaChallengeModal = () => {
             Complete this image check for <span className="font-medium">{host}</span> to continue.
           </p>
           <p className="text-xs opacity-75">
-            Click each matching tile, then click Verify. The picture updates after every click.
+            Click matching tiles, or drag the piece to the matching spot. The picture updates after
+            each action.
           </p>
 
           <div className="flex justify-center">
             <img
               src={active.image}
-              alt={`Security check for ${host}. Click the matching tiles, then click Verify.`}
-              className={`block h-auto w-full max-w-[400px] touch-manipulation rounded-lg border border-(--border-muted) select-none ${
-                sending || cancelling ? 'cursor-wait opacity-90' : 'cursor-pointer'
-              }`}
+              alt={`Security check for ${host}. Click matching tiles or drag the piece to the matching spot.`}
+              className={`block h-auto w-full max-w-[400px] touch-none rounded-lg border border-(--border-muted) select-none ${imageCursorClass}`}
               draggable={false}
-              onClick={(event) => {
-                void handleImageClick(event);
+              onPointerDown={handleImagePointerDown}
+              onPointerMove={handleImagePointerMove}
+              onPointerUp={handleImagePointerUp}
+              onPointerCancel={handleImagePointerCancel}
+              onLostPointerCapture={handleImagePointerCancel}
+              onDragStart={(event) => {
+                event.preventDefault();
               }}
               onContextMenu={(event) => {
                 event.preventDefault();
@@ -216,7 +334,7 @@ export const CaptchaChallengeModal = () => {
 
         <footer className="flex items-center justify-between gap-3 border-t border-(--border-muted) px-5 py-3">
           <span className="text-xs opacity-70" aria-live="polite">
-            {cancelling ? 'Cancelling...' : sending ? 'Sending click...' : ''}
+            {statusText}
           </span>
           <button
             type="button"

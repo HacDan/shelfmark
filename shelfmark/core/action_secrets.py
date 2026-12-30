@@ -114,9 +114,12 @@ NOT_SENT_BY_ACTIONS: frozenset[str] = frozenset(
         "OIDC_CLIENT_SECRET",
         # Sync now runs from saved settings; the token never travels with the request.
         "HARDCOVER_SYNC_TOKEN",
-        # The download sources tab has no action that tests the donator or Z-Library keys.
+        # The download sources tab has no action that tests the donator, Welib or Z-Library keys.
         "AA_DONATOR_KEY",
+        "WELIB_SECRET_KEY",
         "ZLIB_SESSION",
+        # The Cloudflare Bypass tab has no action that tests the hCaptcha solver key.
+        "HCAPTCHA_SOLVER_API_KEY",
     }
 )
 

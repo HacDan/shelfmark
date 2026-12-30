@@ -165,6 +165,7 @@ def get_bypassed_page(
     cookies: dict[str, str] | None = None,
     status_callback: Callable[[str, str | None], None] | None = None,
     force_internal: bool = False,
+    allow_hcaptcha_solver: bool = False,
 ) -> str | None:
     """Fetch a bypassed page using the active bypasser implementation.
 
@@ -173,7 +174,8 @@ def get_bypassed_page(
     status and activity-grace handling as html_get_page().  ``force_internal``
     picks the in-process/helper bypasser even when an external solver is
     configured, so a captcha the user must solve in the UI can never be handed to
-    that solver.
+    that solver.  ``allow_hcaptcha_solver`` lets the internal bypasser try the
+    optional hCaptcha solver service for this page.
     """
     grace_started = False
     if status_callback is not None:
@@ -191,9 +193,14 @@ def get_bypassed_page(
     try:
         use_external = not force_internal and _is_using_external_bypasser()
         bypasser = _get_external_bypasser() if use_external else _get_internal_bypasser()
-        if use_external or cookies is None:
+        if use_external:
             return bypasser.get_bypassed_page(url, selector, cancel_flag)
-        return bypasser.get_bypassed_page(url, selector, cancel_flag, cookies=cookies)
+        kwargs: dict[str, object] = {}
+        if cookies is not None:
+            kwargs["cookies"] = cookies
+        if allow_hcaptcha_solver:
+            kwargs["allow_hcaptcha_solver"] = True
+        return bypasser.get_bypassed_page(url, selector, cancel_flag, **kwargs)
     finally:
         if grace_started:
             release_activity_grace(status_callback)

@@ -31,7 +31,9 @@ def _capture_emits(monkeypatch):
     return emitted
 
 
-def _open(manager: CaptchaRelayManager, challenge_id: str, *, owner: int | None = 7, ttl: float = 60.0):
+def _open(
+    manager: CaptchaRelayManager, challenge_id: str, *, owner: int | None = 7, ttl: float = 60.0
+):
     commands: list[dict] = []
     manager.open_challenge(
         challenge_id=challenge_id,
@@ -78,7 +80,9 @@ def test_clicks_and_cancel_are_scoped_to_the_owner(monkeypatch):
 
     assert manager.submit_click("c1", 0.25, 0.5, actor_user_id=8, is_admin=False) == "forbidden"
     assert commands == []
-    assert manager.submit_click("missing", 0.25, 0.5, actor_user_id=7, is_admin=False) == "not_found"
+    assert (
+        manager.submit_click("missing", 0.25, 0.5, actor_user_id=7, is_admin=False) == "not_found"
+    )
 
     assert manager.submit_click("c1", 0.25, 0.5, actor_user_id=7, is_admin=False) == "ok"
     assert manager.submit_click("c1", 0.1, 0.2, actor_user_id=None, is_admin=True) == "ok"
@@ -86,6 +90,19 @@ def test_clicks_and_cancel_are_scoped_to_the_owner(monkeypatch):
         {"type": "click", "x": 0.25, "y": 0.5},
         {"type": "click", "x": 0.1, "y": 0.2},
     ]
+
+    assert (
+        manager.submit_drag("c1", 0.1, 0.2, 0.8, 0.9, actor_user_id=8, is_admin=False)
+        == "forbidden"
+    )
+    assert manager.submit_drag("c1", 0.1, 0.2, 0.8, 0.9, actor_user_id=7, is_admin=False) == "ok"
+    assert commands[-1] == {
+        "type": "drag",
+        "start_x": 0.1,
+        "start_y": 0.2,
+        "end_x": 0.8,
+        "end_y": 0.9,
+    }
 
     assert manager.cancel_challenge("c1", actor_user_id=8, is_admin=False) == "forbidden"
     assert manager.cancel_challenge("c1", actor_user_id=7, is_admin=False) == "ok"
@@ -105,6 +122,69 @@ def test_pending_for_filters_by_owner_and_expiry(monkeypatch):
         "mine",
         "other",
     }
+
+
+def _closed_events(emitted):
+    return [payload for event, payload, _user in emitted if event == CAPTCHA_CLOSED_EVENT]
+
+
+def test_expired_challenges_treat_clicks_and_cancel_as_not_found(monkeypatch):
+    emitted = _capture_emits(monkeypatch)
+    manager = CaptchaRelayManager()
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(captcha_relay.time, "time", lambda: clock["now"])
+
+    click_commands = _open(manager, "clicked", owner=7, ttl=10.0)
+    clock["now"] = 1020.0
+    emitted.clear()
+    assert manager.submit_click("clicked", 0.5, 0.5, actor_user_id=7, is_admin=False) == (
+        "not_found"
+    )
+    assert click_commands == []
+    assert _closed_events(emitted) == [{"id": "clicked", "reason": "expired"}]
+    manager.close_challenge("clicked", "timeout")
+    assert _closed_events(emitted) == [{"id": "clicked", "reason": "expired"}]
+
+    cancel_commands = _open(manager, "cancelled", owner=7, ttl=10.0)
+    clock["now"] = 1040.0
+    emitted.clear()
+    assert manager.cancel_challenge("cancelled", actor_user_id=7, is_admin=False) == "not_found"
+    assert cancel_commands == []
+    assert _closed_events(emitted) == [{"id": "cancelled", "reason": "expired"}]
+    manager.close_challenge("cancelled", "timeout")
+    assert _closed_events(emitted) == [{"id": "cancelled", "reason": "expired"}]
+
+
+def test_open_update_and_pending_prune_expired_challenges(monkeypatch):
+    emitted = _capture_emits(monkeypatch)
+    manager = CaptchaRelayManager()
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(captcha_relay.time, "time", lambda: clock["now"])
+
+    _open(manager, "old-open", owner=7, ttl=10.0)
+    clock["now"] = 1020.0
+    emitted.clear()
+    _open(manager, "fresh", owner=7, ttl=100.0)
+    assert _closed_events(emitted) == [{"id": "old-open", "reason": "expired"}]
+    manager.close_challenge("old-open", "timeout")
+    assert _closed_events(emitted) == [{"id": "old-open", "reason": "expired"}]
+
+    _open(manager, "old-update", owner=7, ttl=10.0)
+    clock["now"] = 1040.0
+    emitted.clear()
+    manager.update_challenge("old-update", "late-image")
+    assert [event for event, _payload, _user in emitted if event == CAPTCHA_CHALLENGE_EVENT] == []
+    assert _closed_events(emitted) == [{"id": "old-update", "reason": "expired"}]
+    manager.close_challenge("old-update", "timeout")
+    assert _closed_events(emitted) == [{"id": "old-update", "reason": "expired"}]
+
+    _open(manager, "old-pending", owner=7, ttl=10.0)
+    clock["now"] = 1060.0
+    emitted.clear()
+    assert [item["id"] for item in manager.pending_for(actor_user_id=None, is_admin=True)] == [
+        "fresh"
+    ]
+    assert _closed_events(emitted) == [{"id": "old-pending", "reason": "expired"}]
 
 
 def test_interaction_context_managers_set_and_reset_scope():
@@ -130,10 +210,24 @@ def test_local_channel_round_trip(monkeypatch):
 
     channel.open(host="welib.gl", image="image-1")
 
-    assert manager.submit_click(
-        channel.challenge_id, 0.4, 0.6, actor_user_id=7, is_admin=False
-    ) == "ok"
+    assert (
+        manager.submit_click(channel.challenge_id, 0.4, 0.6, actor_user_id=7, is_admin=False)
+        == "ok"
+    )
     assert channel.poll_command() == {"type": "click", "x": 0.4, "y": 0.6}
+    assert (
+        manager.submit_drag(
+            channel.challenge_id, 0.1, 0.2, 0.8, 0.9, actor_user_id=7, is_admin=False
+        )
+        == "ok"
+    )
+    assert channel.poll_command() == {
+        "type": "drag",
+        "start_x": 0.1,
+        "start_y": 0.2,
+        "end_x": 0.8,
+        "end_y": 0.9,
+    }
     assert channel.poll_command() is None
 
     channel.update("image-2")
@@ -163,9 +257,10 @@ def test_file_channel_and_parent_round_trip(tmp_path, monkeypatch):
     assert [payload["id"] for payload in opened] == [channel.challenge_id]
     assert opened[0]["host"] == "welib.gl"
 
-    assert manager.submit_click(
-        channel.challenge_id, 0.4, 0.6, actor_user_id=7, is_admin=False
-    ) == "ok"
+    assert (
+        manager.submit_click(channel.challenge_id, 0.4, 0.6, actor_user_id=7, is_admin=False)
+        == "ok"
+    )
     assert channel.poll_command() == {"type": "click", "x": 0.4, "y": 0.6}
 
     channel.update("image-2")

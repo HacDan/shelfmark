@@ -662,6 +662,22 @@ export const sendCaptchaClick = async (
   );
 };
 
+export const sendCaptchaDrag = async (
+  challengeId: string,
+  startX: number,
+  startY: number,
+  endX: number,
+  endY: number,
+): Promise<void> => {
+  await fetchJSON<{ status: string }>(
+    `${API.captchaChallenges}/${encodeURIComponent(challengeId)}/drag`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ start_x: startX, start_y: startY, end_x: endX, end_y: endY }),
+    },
+  );
+};
+
 export const cancelCaptchaChallenge = async (challengeId: string): Promise<void> => {
   await fetchJSON<{ status: string }>(
     `${API.captchaChallenges}/${encodeURIComponent(challengeId)}/cancel`,

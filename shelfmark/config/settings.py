@@ -1805,6 +1805,16 @@ def download_source_settings() -> list[SettingsField]:
             placeholder="session cookie value",
         ),
         PasswordField(
+            key="WELIB_SECRET_KEY",
+            label="Welib Member Secret Key",
+            description=(
+                "Optional. Enables Welib's fast-download JSON API for members with API "
+                "access. Use the secret key for your Welib account. If the key is missing "
+                "or rejected, Shelfmark falls back to the slow download page."
+            ),
+            placeholder="member secret key",
+        ),
+        PasswordField(
             key="ZLIB_SESSION",
             label="Z-Library Session Cookie",
             description=(
@@ -2008,6 +2018,30 @@ def cloudflare_bypass_settings() -> list[SettingsField]:
             default=False,
             requires_restart=True,
             show_when={"field": "USING_EXTERNAL_BYPASSER", "value": False},
+        ),
+        HeadingField(
+            key="hcaptcha_solver_heading",
+            title="hCaptcha Solver",
+            description=(
+                "Optional Ninetile Token API key that gets hCaptcha tokens automatically for "
+                "WeLib search and download pages. Requires Enable Cloudflare Bypass. If no "
+                "API key is set, or if the solver fails, hCaptcha falls back to the Shelfmark "
+                "window."
+            ),
+            show_when={"field": "USE_CF_BYPASS", "value": True},
+        ),
+        PasswordField(
+            key="HCAPTCHA_SOLVER_API_KEY",
+            label="Ninetile API Key",
+            description=(
+                "Optional. Ninetile gets an hCaptcha token automatically for WeLib search and "
+                "download. Leave empty to use the interactive Shelfmark window. The key is "
+                "sent only to Ninetile. Some sites reject tokens from a different IP; "
+                "Shelfmark then falls back to the window."
+            ),
+            placeholder="Ninetile API key",
+            requires_restart=True,
+            show_when={"field": "USE_CF_BYPASS", "value": True},
         ),
     ]
 

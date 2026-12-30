@@ -123,7 +123,16 @@ def test_click_and_cancel_are_forbidden_for_other_users(relay, client_factory):
     commands = _open(manager, "c1", 7)
     other = client_factory(actor_id=8)
 
-    assert other.post("/api/captcha/challenges/c1/click", json={"x": 0.1, "y": 0.2}).status_code == 403
+    assert (
+        other.post("/api/captcha/challenges/c1/click", json={"x": 0.1, "y": 0.2}).status_code == 403
+    )
+    assert (
+        other.post(
+            "/api/captcha/challenges/c1/drag",
+            json={"start_x": 0.1, "start_y": 0.2, "end_x": 0.8, "end_y": 0.9},
+        ).status_code
+        == 403
+    )
     assert other.post("/api/captcha/challenges/c1/cancel").status_code == 403
     assert commands == []
     assert manager.pending_for(actor_user_id=7, is_admin=False)
@@ -131,8 +140,53 @@ def test_click_and_cancel_are_forbidden_for_other_users(relay, client_factory):
     admin = client_factory(actor_id=99, is_admin=True)
     resp = admin.post("/api/captcha/challenges/c1/click", json={"x": 0.1, "y": 0.2})
     assert resp.status_code == 202
-    assert commands == [{"type": "click", "x": 0.1, "y": 0.2}]
+    resp = admin.post(
+        "/api/captcha/challenges/c1/drag",
+        json={"start_x": 0.1, "start_y": 0.2, "end_x": 0.8, "end_y": 0.9},
+    )
+    assert resp.status_code == 202
+    assert commands == [
+        {"type": "click", "x": 0.1, "y": 0.2},
+        {"type": "drag", "start_x": 0.1, "start_y": 0.2, "end_x": 0.8, "end_y": 0.9},
+    ]
     assert manager.pending_for(actor_user_id=7, is_admin=False)
+
+
+def test_drag_relays_valid_coordinates_to_the_owner(relay, client_factory):
+    manager, _emitted = relay
+    commands = _open(manager, "c1", 7)
+
+    resp = client_factory(actor_id=7).post(
+        "/api/captcha/challenges/c1/drag",
+        json={"start_x": 0.25, "start_y": 0.75, "end_x": 0.5, "end_y": 0.5},
+    )
+
+    assert resp.status_code == 202
+    assert resp.get_json() == {"status": "sent"}
+    assert commands == [
+        {"type": "drag", "start_x": 0.25, "start_y": 0.75, "end_x": 0.5, "end_y": 0.5}
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"start_x": 0.2, "start_y": 0.3, "end_x": 0.8},
+        {"start_x": "0.2", "start_y": 0.3, "end_x": 0.8, "end_y": 0.9},
+        {"start_x": True, "start_y": 0.3, "end_x": 0.8, "end_y": 0.9},
+        {"start_x": -0.1, "start_y": 0.3, "end_x": 0.8, "end_y": 0.9},
+        {"start_x": 0.2, "start_y": 0.3, "end_x": 1.1, "end_y": 0.9},
+    ],
+)
+def test_drag_rejects_invalid_coordinates(relay, client_factory, body):
+    manager, _emitted = relay
+    commands = _open(manager, "c1", 7)
+
+    resp = client_factory(actor_id=7).post("/api/captcha/challenges/c1/drag", json=body)
+
+    assert resp.status_code == 400
+    assert commands == []
 
 
 def test_click_on_missing_challenge_returns_not_found(relay, client_factory):

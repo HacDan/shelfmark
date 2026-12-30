@@ -3236,6 +3236,7 @@ Filter DNB results by Default Book Languages: each user's own setting, else the 
 | `DIRECT_DOWNLOAD_LANGUAGE_FROM_PATH` | When language metadata is missing or unknown, parse the distant path (file path shown in search results) for language tags like [BD FR] or [En]. Also enables local language filtering so lgli files without AA language metadata are not excluded before the distant path can be checked. | boolean | `false` |
 | `AA_DONATOR_KEY` | Enables fast download access on AA. Get this from your donator account page. | string (secret) | _none_ |
 | `WELIB_SESSION` | Paste the session cookie value from a Welib browser tab. Shelfmark sends this cookie only to configured Welib mirrors. Welib searches and downloads directly; add a Welib mirror in Mirrors. | string (secret) | _none_ |
+| `WELIB_SECRET_KEY` | Optional. Enables Welib's fast-download JSON API for members with API access. Use the secret key for your Welib account. If the key is missing or rejected, Shelfmark falls back to the slow download page. | string (secret) | _none_ |
 | `ZLIB_SESSION` | Paste the remix_userid and remix_userkey cookies from a signed-in Z-Library browser tab (for example from the Cookie request header in developer tools). Shelfmark sends them only to configured Z-Library mirrors. | string (secret) | _none_ |
 | `FAST_SOURCES_DISPLAY` | Always tried first, no waiting or bypass required. | JSON array | _see UI for defaults_ |
 | `SOURCE_PRIORITY` | Fallback sources, may have waiting or need credentials. Drag to reorder. | JSON array | _see UI for defaults_ |
@@ -3287,6 +3288,15 @@ Enables fast download access on AA. Get this from your donator account page.
 **Welib Session Cookie**
 
 Paste the session cookie value from a Welib browser tab. Shelfmark sends this cookie only to configured Welib mirrors. Welib searches and downloads directly; add a Welib mirror in Mirrors.
+
+- **Type:** string (secret)
+- **Default:** _none_
+
+#### `WELIB_SECRET_KEY`
+
+**Welib Member Secret Key**
+
+Optional. Enables Welib's fast-download JSON API for members with API access. Use the secret key for your Welib account. If the key is missing or rejected, Shelfmark falls back to the slow download page.
 
 - **Type:** string (secret)
 - **Default:** _none_
@@ -3427,6 +3437,7 @@ Override destination based on content type metadata.
 | `BYPASS_PAGE_SOURCE_TIMEOUT` | How long to wait for a solved page to produce its content before the bypass is retried. Raise it if solves succeed but searches still fail. | number | `20` |
 | `BYPASS_BROWSER_IDLE_TIMEOUT` | How long the bypass helper process may sit unused before it is shut down. Higher keeps more searches fast, lower frees memory sooner. | number | `180` |
 | `BYPASS_BROWSER_SANDBOX` | Keep Chrome's sandbox on in the built-in bypasser. The container must be created with the browser seccomp profile, or the browser will not start. Has no effect when Shelfmark runs as root. | boolean | `false` |
+| `HCAPTCHA_SOLVER_API_KEY` | Optional. Ninetile gets an hCaptcha token automatically for WeLib search and download. Leave empty to use the interactive Shelfmark window. The key is sent only to Ninetile. Some sites reject tokens from a different IP; Shelfmark then falls back to the window. | string (secret) | _none_ |
 
 <details>
 <summary>Detailed descriptions</summary>
@@ -3511,6 +3522,16 @@ Keep Chrome's sandbox on in the built-in bypasser. The container must be created
 
 - **Type:** boolean
 - **Default:** `false`
+- **Requires restart:** Yes
+
+#### `HCAPTCHA_SOLVER_API_KEY`
+
+**Ninetile API Key**
+
+Optional. Ninetile gets an hCaptcha token automatically for WeLib search and download. Leave empty to use the interactive Shelfmark window. The key is sent only to Ninetile. Some sites reject tokens from a different IP; Shelfmark then falls back to the window.
+
+- **Type:** string (secret)
+- **Default:** _none_
 - **Requires restart:** Yes
 
 </details>

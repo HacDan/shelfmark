@@ -1,15 +1,18 @@
-"""Welib search, book-page metadata, and slow-download provider.
+"""Welib search, book-page metadata, and download provider.
 
 Welib access starts with a pasted ``session`` cookie from ``WELIB_SESSION``.
 When Welib answers with its hCaptcha page, the protection bypasser solves it in
 a browser seeded with that session; the verified Welib cookies are kept in
 memory and reused.  Cookies are sent only to configured Welib mirrors, never to
-the external CDN.  This provider does not use ``/fast_download`` or
-``/auto_download`` links.
+the external CDN.  When ``WELIB_SECRET_KEY`` is set, downloads try WeLib's
+member JSON API first and fall back to the slow-download page when the API is
+unavailable or rejects the key.  Partner links found on the slow page must not
+use ``/fast_download`` or ``/auto_download``.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from dataclasses import replace
@@ -100,6 +103,20 @@ _HTML_HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 }
 
+_JSON_HEADERS = {
+    **_HTML_HEADERS,
+    "Accept": "application/json",
+}
+
+
+def _html_headers(url: str) -> dict[str, str]:
+    """Use the user agent that solved this host's challenge, if one is stored."""
+    headers = _HTML_HEADERS.copy()
+    stored_ua = downloader.get_cf_user_agent_for_domain(urlparse(url).hostname or "")
+    if stored_ua:
+        headers["User-Agent"] = stored_ua
+    return headers
+
 
 def _mirrors() -> list[str]:
     """Return every configured Welib mirror URL, in the user's order."""
@@ -143,6 +160,86 @@ def _session_cookie_value() -> str | None:
         return cleaned or None
 
     return value.strip('"') or None
+
+
+def _secret_key_value() -> str | None:
+    """Return the member API secret key from ``WELIB_SECRET_KEY``, or None."""
+    raw = config.get("WELIB_SECRET_KEY", "")
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip().strip('"')
+    return value or None
+
+
+def _fetch_fast_download_url(
+    base_url: str,
+    md5: str,
+    secret_key: str,
+    cancel_flag: Event | None = None,
+    status_callback: Callable[[str, str | None], None] | None = None,
+) -> str | None:
+    """Ask Welib's member JSON API for a time-limited download URL.
+
+    Returns None on any failure so the caller can fall back to the slow page.
+    """
+    if cancel_flag is not None and cancel_flag.is_set():
+        return None
+    api_url = f"{base_url.rstrip('/')}/dyn/api/fast_download.json"
+    if not _is_welib_url(api_url, base_url):
+        logger.warning("Refusing to call a non-Welib API URL: %s", api_url)
+        return None
+    if status_callback:
+        status_callback("resolving", "Fetching Welib fast download link")
+
+    try:
+        response = network.get_public_session().get(
+            api_url,
+            params={"md5": md5, "key": secret_key},
+            headers=_JSON_HEADERS.copy(),
+            timeout=_REQUEST_TIMEOUT,
+            allow_redirects=False,
+        )
+    except requests.exceptions.RequestException as exc:
+        message = str(exc).replace(secret_key, "REDACTED")
+        message = re.sub(r"([?&]key=)[^&\s]+", r"\1REDACTED", message)
+        logger.warning("Welib fast download API request failed: %s", message)
+        return None
+
+    status_code = getattr(response, "status_code", 0)
+    if status_code in _REDIRECT_STATUSES:
+        logger.warning("Welib fast download API redirected (status %s)", status_code)
+        return None
+    if status_code >= 400:
+        logger.warning("Welib fast download API returned HTTP %s", status_code)
+        return None
+
+    try:
+        payload = json.loads(getattr(response, "text", "") or "")
+    except TypeError, ValueError:
+        logger.warning("Welib fast download API returned a non-JSON response")
+        return None
+    if not isinstance(payload, dict):
+        logger.warning("Welib fast download API returned an unexpected response")
+        return None
+    error = payload.get("error")
+    if error:
+        logger.warning("Welib fast download API rejected the request: %s", error)
+        return None
+
+    download_url = payload.get("download_url")
+    if not isinstance(download_url, str) or not download_url.strip():
+        logger.warning("Welib fast download API returned no download URL")
+        return None
+    absolute = urljoin(api_url, download_url.strip())
+    try:
+        parsed = urlparse(absolute)
+    except ValueError:
+        logger.warning("Welib fast download API returned an invalid URL")
+        return None
+    if parsed.scheme != "https":
+        logger.warning("Welib fast download API returned a non-HTTPS URL")
+        return None
+    return absolute
 
 
 def _is_switched_on() -> bool:
@@ -361,6 +458,7 @@ def _solve_captcha(
             cookies=dict(request_cookies),
             status_callback=status_callback,
             force_internal=True,
+            allow_hcaptcha_solver=True,
         )
     except _BYPASS_EXCEPTIONS as exc:
         if cancel_flag is not None and cancel_flag.is_set():
@@ -408,7 +506,7 @@ def _fetch_html(
 
         response = session.get(
             current_url,
-            headers=_HTML_HEADERS.copy(),
+            headers=_html_headers(current_url),
             cookies=request_cookies,
             timeout=_REQUEST_TIMEOUT,
             allow_redirects=False,
@@ -1126,7 +1224,7 @@ class WelibProvider:
         cancel_flag: Event | None,
         status_callback: Callable[[str, str | None], None] | None,
     ) -> str | None:
-        """Download one Welib record through its slow-download page."""
+        """Download one Welib record, using the member API first when configured."""
         base_url, cookie = self._ensure_configured()
         if not self.is_enabled():
             msg = "Welib is not enabled"
@@ -1154,7 +1252,58 @@ class WelibProvider:
             if status_callback:
                 status_callback("resolving", message)
 
+        def download_cdn(cdn_url: str, referer: str) -> str | None:
+            if cancel_flag is not None and cancel_flag.is_set():
+                return None
+            status("Downloading from Welib")
+            data = downloader.download_url(
+                cdn_url,
+                book_info.size or "",
+                progress_callback,
+                cancel_flag,
+                None,
+                status_callback,
+                referer=referer,
+                use_cf_cookies=False,
+            )
+            if not data:
+                logger.warning("No data received from Welib CDN for %s", book_info.title)
+                return None
+            if cancel_flag is not None and cancel_flag.is_set():
+                return None
+            data.seek(0)
+            payload = data.read()
+            head = payload[:64].lstrip().lower()
+            if not payload or head.startswith((b"<!doctype", b"<html")):
+                logger.warning("Welib CDN returned an HTML page or an empty body")
+                return None
+            with book_path.open("wb") as output:
+                output.write(payload)
+            return cdn_url
+
+        result: str | None = None
         try:
+            secret_key = _secret_key_value()
+            if secret_key:
+                fast_url = _fetch_fast_download_url(
+                    base_url,
+                    md5,
+                    secret_key,
+                    cancel_flag=cancel_flag,
+                    status_callback=status_callback,
+                )
+                if fast_url:
+                    result = download_cdn(fast_url, book_url)
+                    if result:
+                        logger.info("Resolved Welib fast CDN URL for %s", book_info.title)
+                        return result
+                    if cancel_flag is not None and cancel_flag.is_set():
+                        return None
+                    logger.warning(
+                        "Welib fast download failed for %s; falling back to the slow page",
+                        book_info.title,
+                    )
+
             status("Fetching Welib book page")
             html, final_url = _fetch_html(
                 book_url,
@@ -1197,35 +1346,7 @@ class WelibProvider:
             if not cdn_url:
                 logger.warning("Welib did not return a valid CDN link for MD5 %s", md5)
                 return None
-            if cancel_flag is not None and cancel_flag.is_set():
-                return None
-
-            status("Downloading from Welib")
-            data = downloader.download_url(
-                cdn_url,
-                book_info.size or "",
-                progress_callback,
-                cancel_flag,
-                None,
-                status_callback,
-                referer=slow_page_url or slow_url,
-                use_cf_cookies=False,
-            )
-            if not data:
-                logger.warning("No data received from Welib CDN for %s", book_info.title)
-                return None
-            if cancel_flag is not None and cancel_flag.is_set():
-                return None
-
-            data.seek(0)
-            payload = data.read()
-            head = payload[:64].lstrip().lower()
-            if not payload or head.startswith((b"<!doctype", b"<html")):
-                logger.warning("Welib CDN returned an HTML page or an empty body")
-                return None
-
-            with book_path.open("wb") as output:
-                output.write(payload)
+            result = download_cdn(cdn_url, slow_page_url or slow_url)
         except DirectDownloadUnavailableError as exc:
             logger.warning("Welib download failed for %s: %s", book_info.title, exc)
             raise
@@ -1237,5 +1358,6 @@ class WelibProvider:
             logger.warning("Welib download failed for %s: %s", book_info.title, exc)
             return None
         else:
-            logger.info("Resolved Welib CDN URL for %s", book_info.title)
-            return cdn_url
+            if result:
+                logger.info("Resolved Welib CDN URL for %s", book_info.title)
+            return result
