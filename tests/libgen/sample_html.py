@@ -12,6 +12,9 @@ DECOY_MD5 = "0000000000000000000000000000dead"
 MD5_B = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"  # 9-cell off-topic name-drop (cbr) - must survive
 MD5_C = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"  # 5-cell compact manga volume (cbr)
 MD5_D = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"  # 5-cell compact manga volume (cbz)
+MD5_E = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"  # live-style book row with hidden metadata
+MD5_F = "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"  # live-style comic series row (title in <b>)
+MD5_G = "a7" * 16  # live-style file row (colspan title cell)
 GET_KEY = "TESTKEY0001"
 
 # A #tablelibgen with: header, 2 full rows (1 on-topic, 1 off-topic name-drop), 2 compact
@@ -46,6 +49,40 @@ SEARCH_HTML = f"""
   <tr>
     <td>Advertisement</td><td></td><td></td><td></td>
     <td><a href="/promo">Sponsored</a></td>
+  </tr>
+</table>
+</body></html>
+"""
+
+# Live libgen.li-style title markup (Dec 2026). Each title cell also carries metadata:
+# a <b> series label, an edition title link with an <i> edition note, green ISBN links,
+# <nobr> badges, and a gray description font. Titles must keep only the visible title,
+# with Unicode and punctuation intact.
+CLEAN_TITLE_HTML = f"""
+<html><body>
+<table id="tablelibgen">
+  <tr><th>Title</th><th>Author(s)</th><th>Publisher</th><th>Year</th><th>Language</th>
+      <th>Pages</th><th>Size</th><th>Ext.</th><th>Mirrors</th></tr>
+  <tr>
+    <td><b>Café &amp; Thé</b><br><a href="edition.php?id=1" title="Add/Edit: ...">Les Misérables — Tome 1 : « Fantine » <i>1st ed</i></a><br><a href="edition.php?id=1"><i><font color="green"> 9782070409228</font></i></a>
+<nobr><span class="badge badge-primary"><a title="Book">b</a></span>
+<span class="badge badge-secondary">l 4444444</span></nobr></td>
+    <td>Victor Hugo</td><td>Gallimard</td><td>1985</td><td>French</td>
+    <td>512</td><td>12&nbsp;MB</td><td>epub</td>
+    <td><a href="/get.php?md5={MD5_E}">Libgen</a></td>
+  </tr>
+  <tr>
+    <td><b><a href="series.php?id=9">One Piece   </a><a href="edition.php?id=2"><i> #14</i></a></b>
+<nobr><span class="badge badge-primary"><a title="Comics issue">c</a></span>
+<span class="badge badge-secondary">c 5555555</span></nobr>
+<font color="gray" size="1"><br>One Piece v14 (2007) (Digital) (AnHeroGold-Empire) <br><b>2037x3056px 72dpi</b></font></td>
+    <td>19</td><td>6&nbsp;MB</td><td>cbr</td>
+    <td><a href="/get.php?md5={MD5_F}">Libgen</a></td>
+  </tr>
+  <tr>
+    <td colspan="5"><div class="row"><div class="col"><span title="File ID: 7777777">Zombies Néchronologies — 01 : L'aube<br><font color="gray" size="1">_0DAY\\Comics - Dutch\\Zombies</font></span><br><font color="gray" size="1"><b>1920x2620px 400dpi</b></font></div></div></td>
+    <td>63</td><td><nobr><a href="/file.php?id=7777777">66 MB</a></nobr></td><td>cbz</td>
+    <td><a href="/get.php?md5={MD5_G}">Libgen</a></td>
   </tr>
 </table>
 </body></html>

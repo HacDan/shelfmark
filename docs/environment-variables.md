@@ -2175,7 +2175,7 @@ Delay between requests in seconds to avoid rate limiting (0-10).
 | Variable | Description | Type | Default |
 |----------|-------------|------|---------|
 | `LIBGEN_SEARCH_ENABLED` | Search the Libgen catalogue directly, including CBZ/CBR comics and manga that Anna's Archive does not index. Uses the Libgen mirrors configured under Mirrors for both search and download. | boolean | `false` |
-| `LIBGEN_SEARCH_MAX_RESULTS` | Maximum number of results to request per search (1-100). | number | `25` |
+| `LIBGEN_SEARCH_MAX_RESULTS` | Maximum number of results to return per search (1-100). Libgen mirrors return 25 results per page, so larger values fetch more pages. | number | `25` |
 
 <details>
 <summary>Detailed descriptions</summary>
@@ -2193,7 +2193,7 @@ Search the Libgen catalogue directly, including CBZ/CBR comics and manga that An
 
 **Max Results**
 
-Maximum number of results to request per search (1-100).
+Maximum number of results to return per search (1-100). Libgen mirrors return 25 results per page, so larger values fetch more pages.
 
 - **Type:** number
 - **Default:** `25`

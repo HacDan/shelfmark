@@ -112,8 +112,8 @@ class LibgenSource(ReleaseSource):
         )
         mirror_list = mirrors.get_libgen_mirrors()
 
-        # One search_libgen call per candidate; it already retries every mirror internally.
-        # Worst case (all mirrors dead) stays within the shared search deadline.
+        # One search_libgen call per candidate; it pages through the mirrors internally
+        # and stops early when the shared search deadline runs out.
         for query in queries:
             logger.info("Searching Libgen for: %s", query)
             records = scraper.search_libgen(query, mirror_list, max_results=max_results)

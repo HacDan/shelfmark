@@ -25,7 +25,10 @@ def libgen_config_settings() -> list[SettingsField]:
         NumberField(
             key="LIBGEN_SEARCH_MAX_RESULTS",
             label="Max Results",
-            description="Maximum number of results to request per search (1-100).",
+            description=(
+                "Maximum number of results to return per search (1-100). Libgen mirrors "
+                "return 25 results per page, so larger values fetch more pages."
+            ),
             default=25,
             min_value=1,
             max_value=100,

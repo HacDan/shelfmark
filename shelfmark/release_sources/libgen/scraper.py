@@ -13,6 +13,7 @@ from urllib.parse import quote, urlsplit
 import requests
 from bs4 import BeautifulSoup, Tag
 
+from shelfmark.core import search_deadline
 from shelfmark.core.languages import normalize_language
 from shelfmark.core.logger import setup_logger
 from shelfmark.download import http as downloader
@@ -23,6 +24,10 @@ logger = setup_logger(__name__)
 
 # The libgen.li results table. Both full (9-cell) and compact (5-cell) rows live in it.
 _RESULTS_TABLE_ID = "tablelibgen"
+
+# The mirrors cap a results page at 25 rows, even when ``res`` asks for more, so
+# larger result limits are met by requesting further pages.
+_RESULTS_PER_PAGE = 25
 
 # md5 appears in the row's Mirrors cell as get.php?md5=<hash> and an AA /md5/<hash> link.
 _MD5_RE = re.compile(r"md5=([0-9a-f]{32})", re.IGNORECASE)
@@ -107,22 +112,59 @@ def search_libgen(
     max_results: int,
     timeout: tuple[int, int] = (5, 15),
 ) -> list[BrowseRecord]:
-    """Search each mirror's catalogue until one answers with a results table.
+    """Search the mirrors for up to ``max_results`` unique records.
 
-    The first mirror that returns a parseable ``#tablelibgen`` wins -- including when that
-    table is empty ([] is returned as final). Mirrors can lag independently, but falling
-    through on every empty result would multiply latency under the shared search deadline,
-    so an empty-but-well-formed answer is trusted rather than re-queried elsewhere.
+    Mirrors return at most 25 rows per page whatever ``res`` asks for, so a larger limit
+    is met by requesting page 1, 2, ... until enough rows are collected, a page is short,
+    or a page adds nothing new. For each page the first mirror that returns a parseable
+    ``#tablelibgen`` wins -- including when that table is empty, which ends paging.
+    A mirror that answered a page is moved to the front for the next page so a dead
+    mirror is not retried on every page. Paging stops when the shared search deadline
+    runs out and returns what was collected so far.
     """
+    max_results = max(1, max_results)
+    mirror_list = list(mirrors)
+    records_found: list[BrowseRecord] = []
+    seen: set[str] = set()
+    max_pages = (max_results + _RESULTS_PER_PAGE - 1) // _RESULTS_PER_PAGE
+
+    for page in range(1, max_pages + 1):
+        page_records, answered_by = _search_page(query, mirror_list, page, timeout)
+        if not page_records:
+            break
+        if answered_by is not None and mirror_list[0] != answered_by:
+            mirror_list.remove(answered_by)
+            mirror_list.insert(0, answered_by)
+
+        new_records = [record for record in page_records if record.id not in seen]
+        if not new_records:
+            break  # a mirror that ignores paging returned the same rows again
+        for record in new_records:
+            seen.add(record.id)
+            records_found.append(record)
+            if len(records_found) >= max_results:
+                return records_found
+        if len(page_records) < _RESULTS_PER_PAGE:
+            break  # last page reached
+
+    return records_found
+
+
+def _search_page(
+    query: str, mirrors: list[str], page: int, timeout: tuple[int, int]
+) -> tuple[list[BrowseRecord] | None, str | None]:
+    """Fetch and parse one results page, trying each mirror in order."""
     for base in mirrors:
-        url = f"{base.rstrip('/')}/index.php?req={quote(query)}&res={max_results}"
+        if search_deadline.expired():
+            return None, None
+        url = f"{base.rstrip('/')}/index.php?req={quote(query)}&res={_RESULTS_PER_PAGE}&page={page}"
         html = fetch_page(url, timeout)
         if html is None:
             continue
         records = _parse_results(html, base)
         if records is not None:
-            return records
-    return []
+            return records, base
+    return None, None
 
 
 def fetch_record_by_md5(
@@ -161,9 +203,63 @@ def resolve_download_url(ads_html: str, base_url: str) -> str | None:
     return None
 
 
+def _collapse(text: str) -> str:
+    """Collapse runs of whitespace (incl. &nbsp; / \\xa0) to single spaces and trim."""
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def _cell_text(cell: Tag) -> str:
     """Cell text with runs of whitespace (incl. &nbsp; / \\xa0) collapsed to single spaces."""
-    return re.sub(r"\s+", " ", cell.get_text(" ", strip=True)).strip()
+    return _collapse(cell.get_text(" ", strip=True))
+
+
+def _text_outside_i(node: Tag) -> str:
+    """Text of a title link without its <i> edition note or ISBN markup."""
+    parts: list[str] = []
+    for child in node.children:
+        if isinstance(child, Tag):
+            if child.name == "i":
+                continue
+            parts.append(_text_outside_i(child))
+        else:
+            parts.append(str(child))
+    return _collapse("".join(parts))
+
+
+def _title_text(cell: Tag) -> str:
+    """Extract the visible title from a Libgen results title cell.
+
+    The title cell mixes the title with metadata: a series/issue label in <b>, the
+    title link (with edition notes in <i>), green ISBN links, topic/id badges in
+    <nobr>, and a gray description font. Prefer the title link text, fall back to the
+    <b> series/issue label for comic rows that have no separate title link, then to
+    the cell text with the metadata nodes removed. Unicode and punctuation are kept.
+    """
+    for link in cell.find_all("a", href=True):
+        href = str(link.get("href", ""))
+        if "series.php" in href:
+            continue
+        if link.find_parent("b") is not None or link.find_parent("nobr") is not None:
+            continue
+        text = _text_outside_i(link)
+        if text:
+            return text
+
+    # Work on a copy so stripping metadata does not change the caller's cell.
+    fragment = BeautifulSoup(str(cell), "html.parser")
+    for selector in ("nobr", "span.badge", "img", "script", "style"):
+        for node in fragment.select(selector):
+            node.decompose()
+    for font in fragment.find_all("font"):
+        if str(font.get("color", "")).strip().lower() in {"gray", "green"}:
+            font.decompose()
+
+    bold = fragment.find("b")
+    if bold is not None:
+        text = _collapse(bold.get_text(" ", strip=True))
+        if text:
+            return text
+    return _collapse(fragment.get_text(" ", strip=True))
 
 
 def _parse_results(html: str, base_url: str) -> list[BrowseRecord] | None:
@@ -179,7 +275,9 @@ def _parse_results(html: str, base_url: str) -> list[BrowseRecord] | None:
     Ext[-2], Size[-3]. Title is always [0]. Author/Language exist only on full rows.
 
     The two shapes are the only ones libgen.li is known to emit; an unexpected width just
-    fails safe (author/language read as None) rather than mis-columning.
+    fails safe (author/language read as None) rather than mis-columning. File rows also
+    exist with a colspan title cell followed by 4 cells. The title cell contains hidden
+    metadata (series label, ISBNs, badges, description), which _title_text removes.
     """
     soup = BeautifulSoup(html, "html.parser")
     table = soup.find("table", id=_RESULTS_TABLE_ID)
@@ -198,7 +296,7 @@ def _parse_results(html: str, base_url: str) -> list[BrowseRecord] | None:
             continue  # spacer/section rows carry no md5
         md5 = md5_match.group(1).lower()
 
-        title = _cell_text(cells[0])
+        title = _title_text(cells[0])
         fmt = _cell_text(cells[-2]).lower() or None
         size = _cell_text(cells[-3]) or None
 
