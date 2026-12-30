@@ -101,6 +101,23 @@ def test_ninetile_solves_after_polling_and_returns_token_and_user_agent(monkeypa
     assert "solver-key" not in session.calls[0][1]
 
 
+def test_ninetile_poll_failure_cancels_the_remote_solve(monkeypatch):
+    _configure(monkeypatch)
+    session = FakeSession(
+        [
+            FakeResponse(202, {"id": "solve_123", "status": "pending"}),
+            FakeResponse(500, {"error": "server error"}),
+            FakeResponse(200, {}),
+        ]
+    )
+    monkeypatch.setattr(hcaptcha_solver.network, "get_public_session", lambda: session)
+    monkeypatch.setattr(hcaptcha_solver, "_wait", lambda _seconds, _cancel: False)
+
+    assert hcaptcha_solver.solve_hcaptcha("https://welib.gl/verify_captcha", "site-key") is None
+    assert session.calls[-1][0] == "DELETE"
+    assert session.calls[-1][1] == "https://api.ninetile.io/v1/solves/solve_123"
+
+
 def test_ninetile_failed_solve_returns_none(monkeypatch):
     _configure(monkeypatch)
     session = FakeSession(

@@ -695,6 +695,33 @@ def test_fast_download_api_request_error_redacts_secret(monkeypatch):
     assert "key=REDACTED" in joined
 
 
+def test_fast_download_api_error_payload_redacts_secret(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(
+        welib.logger,
+        "warning",
+        lambda template, *args: warnings.append(template % args if args else template),
+    )
+    secret = "member-secret"
+
+    class FakeSession:
+        def get(self, url, **kwargs):
+            del url, kwargs
+            return SimpleNamespace(
+                status_code=200,
+                text=json.dumps({"error": f"bad key {secret} (key={secret})"}),
+            )
+
+    monkeypatch.setattr(welib.network, "get_public_session", lambda: FakeSession())
+
+    result = welib._fetch_fast_download_url("https://welib.test", WANTED, secret)
+
+    assert result is None
+    joined = " ".join(warnings)
+    assert secret not in joined
+    assert "REDACTED" in joined
+
+
 def test_download_falls_back_to_slow_page_when_fast_cdn_download_fails(monkeypatch, tmp_path):
     values = _configure(monkeypatch)
     values["WELIB_SECRET_KEY"] = "member-secret"

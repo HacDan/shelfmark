@@ -171,6 +171,12 @@ def _secret_key_value() -> str | None:
     return value or None
 
 
+def _redact_secret(text: str, secret_key: str) -> str:
+    """Hide the member secret key in a message before it is logged."""
+    message = text.replace(secret_key, "REDACTED") if secret_key else text
+    return re.sub(r"([?&]key=)[^&\s]+", r"\1REDACTED", message)
+
+
 def _fetch_fast_download_url(
     base_url: str,
     md5: str,
@@ -200,8 +206,7 @@ def _fetch_fast_download_url(
             allow_redirects=False,
         )
     except requests.exceptions.RequestException as exc:
-        message = str(exc).replace(secret_key, "REDACTED")
-        message = re.sub(r"([?&]key=)[^&\s]+", r"\1REDACTED", message)
+        message = _redact_secret(str(exc), secret_key)
         logger.warning("Welib fast download API request failed: %s", message)
         return None
 
@@ -223,7 +228,10 @@ def _fetch_fast_download_url(
         return None
     error = payload.get("error")
     if error:
-        logger.warning("Welib fast download API rejected the request: %s", error)
+        logger.warning(
+            "Welib fast download API rejected the request: %s",
+            _redact_secret(str(error), secret_key),
+        )
         return None
 
     download_url = payload.get("download_url")

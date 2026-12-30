@@ -229,9 +229,11 @@ def _solve_ninetile(
             headers=headers,
         )
         if body is None:
+            _cancel(session, api_key, solve_id)
             return None
         if status_code is not None and status_code >= 400:
             _log_http_failure(status_code, body, api_key)
+            _cancel(session, api_key, solve_id)
             return None
         if solved := _solved(body):
             return solved
@@ -244,6 +246,7 @@ def _solve_ninetile(
             return None
         if solve_status not in ("pending", "solving"):
             logger.warning("Ninetile hCaptcha solver returned unknown status %r", solve_status)
+            _cancel(session, api_key, solve_id)
             return None
 
 
